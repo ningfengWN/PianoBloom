@@ -34,6 +34,9 @@ struct GrandStaffView: View {
                 guard model.running || model.demonstrating else { return }
                 withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(row, anchor: .top) }
             }
+            .onChange(of: model.demonstrating) { active in
+                if active { proxy.scrollTo(focusRow, anchor: .top) }
+            }
             .onChange(of: model.performance.epoch) { _ in
                 if model.performance.position == 0 {
                     pops = []
