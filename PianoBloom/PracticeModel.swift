@@ -51,6 +51,7 @@ final class PracticeModel: ObservableObject {
     @Published private(set) var guided = false
     @Published private(set) var journey = GuidedJourney()
     @Published private(set) var completedJourney: GuidedJourney?
+    private var demoPreparation: Task<Void, Never>?
     @Published private(set) var demonstrating = false
     @Published private(set) var demoPosition = 0
     @Published private(set) var demoBeat = 0.0
@@ -276,30 +277,38 @@ final class PracticeModel: ObservableObject {
     }
     func demonstrate() {
         pause()
-        // Always audition a bounded excerpt. Whole-score audition starts at the current two-bar group.
-        let globalBar = sectionBar ?? (Int(performance.score.events[min(performance.position, performance.score.events.count - 1)].beat) / score.beatsPerBar / 2 * 2)
-        let excerpt = score.excerpt(globalBar)
+        let excerpt = currentScore
+        let selectedHands = hands, selectedBPM = bpm
         guard !excerpt.events.isEmpty else { return }
-        do {
-            try demonstrator.play(score: excerpt, hands: hands, bpm: bpm)
-            demoScore = excerpt; demonstrating = true
-            feedback = demonstrator.outputDescription
-            let offset = Double(globalBar - (sectionBar ?? 0)) * Double(score.beatsPerBar)
-            demoBeat = offset; demoPosition = performance.score.events.firstIndex(where: { $0.beat >= offset }) ?? 0
-            feedback = "正在听音符示范，键盘会同步亮起。"
-            demoTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                let beat = self.demonstrator.playbackTime * self.bpm / 60
-                self.demoBeat = offset + beat
-                if beat >= excerpt.length { self.pause(); self.feedback = "示范结束，轮到你来试试。"; return }
-                guard self.demonstrator.isPlaying else {
-                    self.pause(); self.feedback = "试听已中断，请重新点击试听，并检查音量和音频输出。"; return
-                }
-                guard let index = excerpt.events.lastIndex(where: { $0.beat <= beat }) else { self.heard = []; return }
-                self.demoPosition = self.performance.score.events.firstIndex(where: { $0.beat >= offset + excerpt.events[index].beat }) ?? 0
-                self.heard = excerpt.events[index].pitches(self.hands)
+        demonstrating = true; demoBeat = 0; demoPosition = 0
+        feedback = "正在准备所选范围的试听…"
+        demoPreparation = Task { @MainActor [weak self] in
+            let render = Task.detached(priority: .userInitiated) {
+                try PianoPreviewAudio.file(score: excerpt, hands: selectedHands, bpm: selectedBPM)
             }
-        } catch { demonstrator.stop(); feedback = error.localizedDescription }
+            do {
+                let file = try await withTaskCancellationHandler(operation: { try await render.value }, onCancel: { render.cancel() })
+                guard !Task.isCancelled, let self else { try? FileManager.default.removeItem(at: file); return }
+                try self.demonstrator.play(file: file)
+                self.demoScore = excerpt
+                self.feedback = self.demonstrator.outputDescription
+                self.demoTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                    guard let self else { return }
+                    let beat = self.demonstrator.playbackTime * selectedBPM / 60
+                    self.demoBeat = beat
+                    if beat >= excerpt.length { self.pause(); self.feedback = "示范结束，轮到你来试试。"; return }
+                    guard self.demonstrator.isPlaying else {
+                        self.pause(); self.feedback = "试听已中断，请重新点击试听，并检查音量和音频输出。"; return
+                    }
+                    guard let index = excerpt.events.lastIndex(where: { $0.beat <= beat }) else { self.heard = []; return }
+                    self.demoPosition = index
+                    self.heard = beat < excerpt.events[index].beat + excerpt.events[index].duration ? excerpt.events[index].pitches(selectedHands) : []
+                }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.pause(); self.feedback = error.localizedDescription
+            }
+        }
     }
     func toggle() {
         if demonstrating { pause(); return }
@@ -345,6 +354,7 @@ final class PracticeModel: ObservableObject {
     func pause() {
         metronomeSound.stop()
         countInSound.stop()
+        demoPreparation?.cancel(); demoPreparation = nil
         demonstrating = false; demoTimer?.invalidate(); demoTimer = nil; demoScore = nil; demonstrator.stop()
         now = ProcessInfo.processInfo.systemUptime
         performance.pause(at: pauseTime)

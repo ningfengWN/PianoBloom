@@ -407,4 +407,21 @@ for index in stride(from: 44, to: previewWAV.count - 1, by: 2) {
 }
 check(sqrt(previewEnergy / Double((previewWAV.count - 44) / 2)) > 0.02, "preview contains audible non-silent samples")
 check((try? PianoPreviewAudio.wav(score: repeatVoiceScore, hands: .left, bpm: 60)) == nil, "empty hand reports no notes instead of pretending to play silence")
+// A sparse 48-beat song catches both the old two-bar selection and 40-second render cap.
+let longPreview = PianoScore(id: "long-preview", title: "Full song", detail: "", beatsPerBar: 4, events: [
+    ScoreEvent(beat: 0, duration: 1, right: [60], left: [48]),
+    ScoreEvent(beat: 46, duration: 2, right: [67], left: [55])
+])
+let fullPreview = try! PianoPreviewAudio.wav(score: longPreview.excerpt(nil), hands: .right, bpm: 60)
+let fullDuration = Double(fullPreview.count - 44) / 44100
+check(abs(fullDuration - 48.4) < 0.001, "whole-song preview includes the full duration beyond 40 seconds")
+let finalAttack = 44 + 46 * 44100
+check(fullPreview[finalAttack..<min(finalAttack + 22050, fullPreview.count)].contains(where: { $0 != 0 }), "final note beyond the former cap is audible")
+let selectedPreview = longPreview.excerpt(10)
+check(selectedPreview.events.first?.beat == 6, "excerpt retains leading rests after rebasing the selected two-bar range")
+let sectionWAV = try! PianoPreviewAudio.wav(score: selectedPreview, hands: .left, bpm: 60)
+check(sectionWAV.count < fullPreview.count, "selected section auditions only the selected range")
+let streamedPreview = try! PianoPreviewAudio.file(score: selectedPreview, hands: .left, bpm: 60)
+check((try! Data(contentsOf: streamedPreview)) == sectionWAV, "bounded-memory file renderer produces the same audio as WAV rendering")
+try! FileManager.default.removeItem(at: streamedPreview)
 print("PASS: \(checks) production core checks")

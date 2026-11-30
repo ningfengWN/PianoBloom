@@ -36,7 +36,7 @@ struct GardenHome: View {
     @State private var settings = false
     @State private var history = false
     @State private var hanon = false
-    @State private var photoImport = false
+    @State private var photoImport: PhotoScoreImportStart?
     @State private var searchText = ""
     var body: some View {
         NavigationStack {
@@ -68,7 +68,7 @@ struct GardenHome: View {
             .sheet(isPresented: $freeListening) { FreeListeningView(model: model) }
             .sheet(isPresented: $settings) { ParentSettings(model: model) }
             .sheet(isPresented: $history) { HistoryView(model: model) }
-            .sheet(isPresented: $photoImport) { PhotoScoreImport(model: model) }
+            .sheet(item: $photoImport) { start in PhotoScoreImport(model: model, start: start) }
             .fullScreenCover(isPresented: $solfege) { SolfegeScreen(score: model.currentScore, bpm: model.bpm, countdownSound: model.countdownSound) }
         .fullScreenCover(isPresented: $performing) { PerformanceScreen(model: model) }
             .onAppear {
@@ -138,7 +138,7 @@ struct GardenHome: View {
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading).background(.white, in: RoundedRectangle(cornerRadius: 26))
     }
     private var filteredScores: [PianoScore] {
-        model.availableScores.filter { searchText.isEmpty ? $0.isHanon == hanon : $0.title.localizedCaseInsensitiveContains(searchText) }
+        PianoScore.all.filter { searchText.isEmpty ? $0.isHanon == hanon : $0.title.localizedCaseInsensitiveContains(searchText) }
     }
     private var library: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -158,9 +158,30 @@ struct GardenHome: View {
                     Image(systemName: "chevron.right")
                 }.foregroundStyle(Bloom.pink).padding(16).background(.white, in: RoundedRectangle(cornerRadius: 20))
             }
-            Button { model.pause(); photoImport = true } label: {
-                Label("拍照录入 / 从相册录入曲谱", systemImage: "camera.viewfinder").font(.headline)
-                    .frame(maxWidth: .infinity).padding(14).background(.white, in: RoundedRectangle(cornerRadius: 18))
+            HStack(spacing: 12) {
+                Button { model.pause(); photoImport = .camera } label: {
+                    VStack(spacing: 6) {
+                        Label("拍曲谱", systemImage: "camera.viewfinder").font(.headline)
+                        Text("拍摄纸质谱页").font(.caption)
+                    }.frame(maxWidth: .infinity).padding(16).background(.white, in: RoundedRectangle(cornerRadius: 18))
+                }
+                Button { model.pause(); photoImport = .album } label: {
+                    VStack(spacing: 6) {
+                        Label("添加曲谱", systemImage: "plus.circle.fill").font(.headline)
+                        Text("从相册导入谱页").font(.caption)
+                    }.frame(maxWidth: .infinity).padding(16).background(.white, in: RoundedRectangle(cornerRadius: 18))
+                }
+            }.foregroundStyle(Bloom.pink)
+            Text("拍摄或选图 → 识别并核对 → 保存后即可练琴").font(.caption).foregroundStyle(Bloom.lilac)
+            if !model.photoScores.isEmpty {
+                Text("我的曲谱").font(.headline).foregroundStyle(Bloom.ink)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
+                    ForEach(model.availableScores.filter { score in
+                        model.photoScores.contains(where: { $0.id == score.id }) && (searchText.isEmpty || score.title.localizedCaseInsensitiveContains(searchText))
+                    }) { score in
+                        ScoreTile(score: score, selected: score.id == model.score.id) { model.select(score) }
+                    }
+                }
             }
             TextField("搜索曲名，如：小星星、哈农", text: $searchText)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("搜索曲谱")

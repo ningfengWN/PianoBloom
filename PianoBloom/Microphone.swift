@@ -205,6 +205,7 @@ private final class StreamAnalyzer {
 final class PianoDemonstrator {
     private var sessionToken: UUID?
     private var player: AVAudioPlayer?
+    private var previewFile: URL?
     private let speaker = AVSpeechSynthesizer()
     func speak(_ text: String) {
         stop()
@@ -225,20 +226,21 @@ final class PianoDemonstrator {
         if session.outputVolume < 0.01 { return "设备媒体音量为 0，请调高音量。" }
         return "正在试听 · " + session.currentRoute.outputs.map(\.portName).joined(separator: "、")
     }
-    func play(score: PianoScore, hands: PracticeHands, bpm: Double) throws {
+    func play(file: URL) throws {
         stop()
-        let data = try PianoPreviewAudio.wav(score: score, hands: hands, bpm: bpm)
+        previewFile = file
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default, options: [])
         try session.setActive(true)
         sessionToken = AudioSessionOwnership.shared.claim()
-        let audio = try AVAudioPlayer(data: data)
+        let audio = try AVAudioPlayer(contentsOf: file)
         audio.volume = 1
         guard audio.prepareToPlay(), audio.play() else { throw PianoPreviewError.playback }
         player = audio
     }
     func stop() {
         player?.stop(); player = nil
+        if let file = previewFile { try? FileManager.default.removeItem(at: file); previewFile = nil }
         if speaker.isSpeaking || speaker.isPaused { speaker.stopSpeaking(at: .immediate) }
         if let token = sessionToken {
             sessionToken = nil

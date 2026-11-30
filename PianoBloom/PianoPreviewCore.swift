@@ -31,38 +31,63 @@ enum PianoPreviewError: LocalizedError {
 
 enum PianoPreviewAudio {
     static func wav(score: PianoScore, hands: PracticeHands, bpm: Double) throws -> Data {
+        var data = Data()
+        try render(score: score, hands: hands, bpm: bpm) { data.append($0) }
+        return data
+    }
+    /// Render a whole song in small blocks, keeping memory independent of song length.
+    static func file(score: PianoScore, hands: PracticeHands, bpm: Double) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("piano-preview-\(UUID().uuidString).wav")
+        _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+        do {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try render(score: score, hands: hands, bpm: bpm) { try handle.write(contentsOf: $0) }
+            return url
+        } catch { try? FileManager.default.removeItem(at: url); throw error }
+    }
+    private static func render(score: PianoScore, hands: PracticeHands, bpm: Double, emit: (Data) throws -> Void) throws {
         guard bpm.isFinite, (20...160).contains(bpm) else { throw PianoPreviewError.invalidTempo }
         guard score.events.contains(where: { !$0.pitches(hands).isEmpty }) else { throw PianoPreviewError.noNotes }
         let rate = 22050.0, beatSeconds = 60 / bpm
-        let seconds = min(40, score.length * beatSeconds + 0.4)
-        guard seconds.isFinite, seconds > 0 else { throw PianoPreviewError.noNotes }
-        var samples = [Double](repeating: 0, count: Int(seconds * rate))
-        for event in score.events {
-            let start = Int(event.beat * beatSeconds * rate)
-            guard start >= 0, start < samples.count else { continue }
-            let duration = min(event.duration * beatSeconds * 0.9 + 0.1, seconds - Double(start) / rate)
-            guard duration > 0 else { continue }
-            for note in event.pitches(hands) {
-                let frequency = Music.frequency(note)
-                for i in 0..<Int(duration * rate) where start + i < samples.count {
-                    let t = Double(i) / rate
-                    let envelope = min(1, t / 0.008) * exp(-t * 3.5) * min(1, max(0, duration - t) / 0.04)
-                    let tone = sin(2 * .pi * frequency * t) + 0.25 * sin(4 * .pi * frequency * t) + 0.10 * sin(6 * .pi * frequency * t)
-                    samples[start + i] += tone * envelope * 0.28
+        let seconds = score.length * beatSeconds + 0.4
+        guard seconds.isFinite, seconds > 0, seconds * rate < Double((UInt32.max - 36) / 2) else { throw PianoPreviewError.noNotes }
+        let count = Int(seconds * rate)
+        var header = Data()
+        func word(_ value: UInt32, _ count: Int, into data: inout Data) {
+            for i in 0..<count { data.append(UInt8((value >> (8 * i)) & 255)) }
+        }
+        let bytes = UInt32(count * 2)
+        header.append(Data("RIFF".utf8)); word(36 + bytes, 4, into: &header)
+        header.append(Data("WAVEfmt ".utf8)); word(16, 4, into: &header); word(1, 2, into: &header); word(1, 2, into: &header)
+        word(UInt32(rate), 4, into: &header); word(UInt32(rate * 2), 4, into: &header)
+        word(2, 2, into: &header); word(16, 2, into: &header)
+        header.append(Data("data".utf8)); word(bytes, 4, into: &header)
+        try emit(header)
+        // Use one gain for the entire selection so block boundaries cannot change loudness.
+        let voices = max(3, score.events.map { $0.pitches(hands).count }.max() ?? 3)
+        let gain = min(1, 0.9 / (Double(voices) * 1.35 * 0.28))
+        for base in stride(from: 0, to: count, by: Int(rate)) {
+            try Task.checkCancellation()
+            var samples = [Double](repeating: 0, count: min(Int(rate), count - base))
+            for event in score.events {
+                let start = Int(event.beat * beatSeconds * rate)
+                let duration = event.duration * beatSeconds * 0.9 + 0.1
+                let lower = max(base, start), upper = min(base + samples.count, start + Int(duration * rate))
+                guard lower < upper else { continue }
+                for note in event.pitches(hands) {
+                    let frequency = Music.frequency(note)
+                    for absolute in lower..<upper {
+                        let t = Double(absolute - start) / rate
+                        let envelope = min(1, t / 0.008) * exp(-t * 3.5) * min(1, max(0, duration - t) / 0.04)
+                        let tone = sin(2 * .pi * frequency * t) + 0.25 * sin(4 * .pi * frequency * t) + 0.10 * sin(6 * .pi * frequency * t)
+                        samples[absolute - base] += tone * envelope * 0.28
+                    }
                 }
             }
+            var pcm = Data(capacity: samples.count * 2)
+            for value in samples { word(UInt32(UInt16(bitPattern: Int16(max(-1, min(1, value * gain)) * 30000))), 2, into: &pcm) }
+            try emit(pcm)
         }
-        let peak = samples.map { abs($0) }.max() ?? 0
-        guard peak > 0.00001 else { throw PianoPreviewError.noNotes }
-        let gain = peak > 0.9 ? 0.9 / peak : 1
-        var data = Data()
-        func word(_ value: UInt32, _ count: Int) { for i in 0..<count { data.append(UInt8((value >> (8 * i)) & 255)) } }
-        let bytes = UInt32(samples.count * 2)
-        data.append(Data("RIFF".utf8)); word(36 + bytes, 4)
-        data.append(Data("WAVEfmt ".utf8)); word(16, 4); word(1, 2); word(1, 2)
-        word(UInt32(rate), 4); word(UInt32(rate * 2), 4); word(2, 2); word(16, 2)
-        data.append(Data("data".utf8)); word(bytes, 4)
-        for value in samples { word(UInt32(UInt16(bitPattern: Int16(max(-1, min(1, value * gain)) * 30000))), 2) }
-        return data
     }
 }

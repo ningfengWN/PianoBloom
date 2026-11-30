@@ -70,15 +70,22 @@ private enum PhotoScoreService {
     }
 }
 
+enum PhotoScoreImportStart: String, Identifiable {
+    case camera, album
+    var id: String { rawValue }
+}
+
 struct PhotoScoreImport: View {
     @ObservedObject var model: PracticeModel
     var bookID: String? = nil
     var entryID: String? = nil
     var initialTitle = ""
+    var start: PhotoScoreImportStart? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var photos: [Data] = []
     @State private var selection: [PhotosPickerItem] = []
     @State private var camera = false
+    @State private var album = false
     @State private var key = ""
     @AppStorage("scoreScanModel") private var scanModel = "gpt-4.1"
     @AppStorage("scoreScanQuotaStopped") private var quotaStopped = false
@@ -98,7 +105,7 @@ struct PhotoScoreImport: View {
                 Section("1 · 拍摄或选择曲谱") {
                     HStack {
                         Button { camera = true } label: { Label("拍照扫描", systemImage: "camera") }.disabled(!VNDocumentCameraViewController.isSupported || photos.count >= 4 || busy)
-                        PhotosPicker(selection: $selection, maxSelectionCount: max(1, 4 - photos.count), matching: .images) { Label("从相册选择", systemImage: "photo") }.disabled(photos.count >= 4 || busy)
+                        Button { album = true } label: { Label("从相册选择", systemImage: "photo") }.disabled(photos.count >= 4 || busy)
                     }.buttonStyle(.borderless)
                     if !VNDocumentCameraViewController.isSupported { Text("此设备无法使用扫描相机，请从相册选择照片。").font(.caption) }
                     ForEach(photos.indices, id: \.self) { index in
@@ -129,13 +136,20 @@ struct PhotoScoreImport: View {
                 }
                 reviewSection
             }
-            .navigationTitle("拍照录入曲谱").navigationBarTitleDisplayMode(.inline).tint(Bloom.pink)
+            .navigationTitle("添加我的曲谱").navigationBarTitleDisplayMode(.inline).tint(Bloom.pink)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { task?.cancel(); dismiss() } } }
             .sheet(isPresented: $camera) { ScoreCamera { images in
                 for image in images.prefix(max(0, 4 - photos.count)) { if let data = prepareImage(image) { photos.append(data) } }
                 invalidateResult(); camera = false
             } failed: { error in message = error; camera = false } }
-            .onAppear { if !initialized { initialized = true; key = ScanKey.load(); title = initialTitle } }
+            .photosPicker(isPresented: $album, selection: $selection, maxSelectionCount: max(1, 4 - photos.count), matching: .images)
+            .onAppear {
+                if !initialized {
+                    initialized = true; key = ScanKey.load(); title = initialTitle
+                    if start == .camera, VNDocumentCameraViewController.isSupported { camera = true }
+                    else if start != nil { album = true }
+                }
+            }
             .scrollDismissesKeyboard(.interactively)
             .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("收起键盘") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) } } }
             .onChange(of: selection) { items in
