@@ -84,7 +84,7 @@ for exercise in Exercise.hanon {
 
 
 // Full-score integrity and genuine two-hand attribution.
-check(PianoScore.all.count == 24, "all scores available")
+check(PianoScore.all.count == 25, "all scores available")
 check(HanonScores.all[0].events.count == 465, "Hanon 1 original repeat expanded")
 check(HanonScores.all[0].events[0].right == [48] && HanonScores.all[0].events[0].left == [36], "original registers, not fabricated C4 left hand")
 check(HanonScores.all[19].events.last!.pitches(.both) == [36,48,52,60], "Hanon 20 closing four-note chord")
@@ -153,7 +153,7 @@ func pianoMixture(_ notes: [Int], rate: Double = 16000) -> [Float] {
         return Float(value)
     }
 }
-for pitches in [[36,48], [48,60], [48,64,67], [35,47], [60], [36], [52,64]] {
+for pitches in [[36,48], [48,60], [48,64,67], [35,47], [60], [36], [52,64], [29,41], [93], [96]] {
     let detection = PolyphonicDetector.analyze(pianoMixture(pitches), sampleRate: 16000, reference: Music.standardC, time: 1)
     check(detection.notes == Set(pitches), "polyphonic PCM \(pitches): \(detection.notes)")
 }
@@ -424,13 +424,13 @@ check(sectionWAV.count < fullPreview.count, "selected section auditions only the
 let streamedPreview = try! PianoPreviewAudio.file(score: selectedPreview, hands: .left, bpm: 60)
 check((try! Data(contentsOf: streamedPreview)) == sectionWAV, "bounded-memory file renderer produces the same audio as WAV rendering")
 try! FileManager.default.removeItem(at: streamedPreview)
-let innocence = PianoScore.innocence
+let innocence = PianoScore.innocenceRepeated
 check(innocence.beatsPerBar == 3 && innocence.length == 96, "Innocence includes both repeats and first/second endings as 32 bars")
 check(innocence.events.first?.right == [81] && innocence.events.first?.left == [53,57,60], "Innocence begins with source A5 and F-major left chord")
 check(innocence.events.first?.duration(for: 53) == 3 && innocence.events.first?.duration(for: 81) == 0.25, "left accompaniment duration is independent of right sixteenths")
 check(innocence.excerpt(0).events.first?.duration(for: 53) == 3, "section selection retains sustained note durations")
 check(innocence.events.flatMap(\.right).max() == 96, "Innocence includes the original high C7 register")
-check(PianoTextbook.examination.entries.first(where: { $0.title == "天真烂漫" })?.bundledScore?.id == innocence.id, "grade-two B-group entry links to the playable bundled score")
+check(PianoTextbook.examination.entries.first(where: { $0.title == "天真烂漫" })?.bundledScore?.id == PianoScore.innocence.id, "grade-two B-group entry links to the playable bundled score")
 check(innocence.events.reduce(0) { $0 + $1.right.count + $1.left.count } == 414, "expanded Innocence preserves all source pitches across repeats")
 let firstPass = innocence.events.filter { $0.beat < 21 }
 let secondPass = innocence.events.filter { $0.beat >= 24 && $0.beat < 45 }
@@ -442,7 +442,7 @@ let secondBarRightRests = PianoScore.innocence.rests(hands: .right, bars: 1..<2)
 check(secondBarRightRests == [ScoreRest(beat: 5, duration: 1, wholeMeasure: false)], "Innocence bar two ends with the source quarter rest")
 let silentLeftBar = repeatVoiceScore.rests(hands: .left, bars: 0..<1)
 check(silentLeftBar.count == 1 && silentLeftBar[0].wholeMeasure, "a silent hand gets one full-measure rest instead of a rest per other-hand note")
-check(PianoScore.innocence.rests(hands: .left, bars: 20..<21).isEmpty, "sustained accompaniment remains sounding through the whole descending-scale bar")
+check(PianoScore.innocenceRepeated.rests(hands: .left, bars: 20..<21).isEmpty, "sustained accompaniment remains sounding through the whole descending-scale bar")
 // Real-time matching regressions: no audio accuracy claim is made by these symbolic events.
 let alignScore = PianoScore(id: "align", title: "", detail: "", beatsPerBar: 4, events: (0..<8).map {
     ScoreEvent(beat: Double($0), duration: 1, right: [60 + $0], left: [])
@@ -472,4 +472,7 @@ check(onsetGate.process(onsetFrame(72, 0.30, 0), reference: Music.standardC, thr
 check(onsetGate.process(onsetFrame(72, 0.42, nil), reference: Music.standardC, threshold: 0.01) == nil, "stale ringing cannot become a new attack when metadata expires")
 _ = onsetGate.process(onsetFrame(60, 0.52, 0.5), reference: Music.standardC, threshold: 0.01)
 check(onsetGate.process(onsetFrame(60, 0.60, 0.5), reference: Music.standardC, threshold: 0.01) == 60, "a fresh repeated key attack can pass")
+check(PianoScore.innocence.length == 51, "default Innocence follows 17 written bars without repeat expansion")
+check(PianoScore.innocence.events.reduce(0) { $0 + $1.right.count + $1.left.count } == 215, "unrepeated score preserves all 215 source notes")
+check(PianoScore.innocence.events.filter { Int($0.beat / 3) == 9 }.map(\.right) == PianoScore.innocenceRepeated.events.filter { Int($0.beat / 3) == 16 }.map(\.right), "written bar ten follows the ending instead of restarting the first section")
 print("PASS: \(checks) production core checks")

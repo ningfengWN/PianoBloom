@@ -136,7 +136,7 @@ struct StaffSystem: View {
             let leftPitches = score.events[start..<end].flatMap(\.left).sorted()
             let lowTreble = !leftPitches.isEmpty && leftPitches[leftPitches.count / 2] >= 60
             func y(_ note: Int, lower: Bool) -> CGFloat {
-                let flat = score.id == PianoScore.innocence.id && [8,10].contains(note % 12)
+                let flat = score.id.hasPrefix("exam-innocence-op100-5") && [8,10].contains(note % 12)
                 let step = Music.staffStep(note) + (flat ? 1 : 0)
                 if lower && !lowTreble { return lowBottom - CGFloat(step + 10) * 5 }
                 return (lower ? lowBottom : topBottom) + 10 - CGFloat(step) * 5
@@ -273,8 +273,8 @@ struct StaffSystem: View {
                     if notes.isEmpty { continue }
                     for note in notes {
                         let centerY = y(note, lower: lower)
-                        if (score.id.hasPrefix("photo-") || score.id == PianoScore.innocence.id), [1,3,6,8,10].contains(note % 12) {
-                            let accidental = score.id == PianoScore.innocence.id && [8,10].contains(note % 12) ? "♭" : "♯"
+                        if (score.id.hasPrefix("photo-") || score.id.hasPrefix("exam-innocence-op100-5")), [1,3,6,8,10].contains(note % 12) {
+                            let accidental = score.id.hasPrefix("exam-innocence-op100-5") && [8,10].contains(note % 12) ? "♭" : "♯"
                             text(accidental, CGPoint(x: centerX - 13, y: centerY), .system(size: 14), paint)
                         }
                         let staffTop = bottom - 40

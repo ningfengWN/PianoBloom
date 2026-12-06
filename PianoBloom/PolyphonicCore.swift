@@ -29,7 +29,7 @@ enum PolyphonicDetector {
         guard peak > 0.003 else { return PolyphonicFrame(notes: [], rms: rms, confidence: 0, time: time) }
         // Sparse templates preserve the amplitude relationship between fundamentals and overtones.
         var templates: [[(Int, Double)]] = []
-        for note in 33...88 {
+        for note in 21...108 {
             var weights: [Int: Double] = [:]
             let fundamental = Music.frequency(note, reference: reference)
             for harmonic in 1...8 {
@@ -63,7 +63,7 @@ enum PolyphonicDetector {
         let energy = spectrum.reduce(0.0) { $0 + $1 * $1 }
         let remaining = residual.reduce(0.0) { $0 + $1 * $1 }
         let confidence = max(0, min(1, 1 - remaining / max(1e-9, energy)))
-        let notes = confidence >= 0.64 ? Set(candidates.map { $0.offset + 33 }) : []
+        let notes = confidence >= 0.64 ? Set(candidates.map { $0.offset + 21 }) : []
         return PolyphonicFrame(notes: notes, rms: rms, confidence: confidence, time: time)
     }
     private static func fft(_ real: inout [Double], _ imaginary: inout [Double]) {

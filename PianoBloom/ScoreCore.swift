@@ -41,7 +41,7 @@ struct PianoScore: Identifiable {
         return PianoScore(id: id, title: title, detail: "第 \(bar + 1)–\(bar + 2) 小节", beatsPerBar: beatsPerBar,
                           events: selected.map { ScoreEvent(beat: $0.beat - start, duration: $0.duration, right: $0.right, left: $0.left, noteDurations: $0.noteDurations) })
     }
-    static let all: [PianoScore] = starters + HanonScores.all + [innocence]
+    static let all: [PianoScore] = starters + HanonScores.all + [innocence, innocenceRepeated]
     static let starters: [PianoScore] = [
         PianoScore(id: "star", title: "小星星", detail: "双手启蒙改编 · 一起摘星星", beatsPerBar: 4, events: melody(
             [60,60,67,67,69,69,67,65,65,64,64,62,62,60,67,67,65,65,64,64,62,67,67,65,65,64,64,62,60,60,67,67,69,69,67,65,65,64,64,62,62,60],
@@ -398,7 +398,7 @@ struct GuidedJourney: Codable, Equatable {
 // Noctave CC0 MusicXML verified against all 215 Mutopia MIDI attacks before expanding repeats.
 // Individual note durations preserve sustained accompaniment beneath the moving right hand.
 extension PianoScore {
-    static let innocence = PianoScore(id: "exam-innocence-op100-5", title: "天真烂漫", detail: "布格缪勒 Op.100 No.5 · 二级B组 · 公开版 · 反复展开32小节", beatsPerBar: 3, events: [
+    static let innocenceRepeated = PianoScore(id: "exam-innocence-op100-5-repeat", title: "天真烂漫（按原谱反复）", detail: "布格缪勒 Op.100 No.5 · 二级B组 · 公开版 · 反复展开32小节", beatsPerBar: 3, events: [
             ScoreEvent(beat: 0, duration: 0.25, right: [81], left: [53, 57, 60], noteDurations: [53: 3.0, 57: 3.0, 60: 3.0, 81: 0.25]),
             ScoreEvent(beat: 0.25, duration: 0.25, right: [79], left: [], noteDurations: [79: 0.25]),
             ScoreEvent(beat: 0.5, duration: 0.25, right: [77], left: [], noteDurations: [77: 0.25]),
@@ -705,4 +705,17 @@ extension PianoScore {
         }
         return result
     }
+}
+
+extension PianoScore {
+    /// Written 17-bar traversal, including both printed endings, without replaying repeat sections.
+    static let innocence: PianoScore = {
+        let sourceBars = Array(0..<8) + [15] + Array(16..<24)
+        let events = sourceBars.enumerated().flatMap { writtenBar, expandedBar in
+            innocenceRepeated.events.filter { Int($0.beat / 3) == expandedBar }.map {
+                ScoreEvent(beat: $0.beat - Double(expandedBar * 3) + Double(writtenBar * 3), duration: $0.duration, right: $0.right, left: $0.left, noteDurations: $0.noteDurations)
+            }
+        }
+        return PianoScore(id: "exam-innocence-op100-5", title: "天真烂漫（不反复）", detail: "布格缪勒 Op.100 No.5 · 二级B组 · 公开版 · 谱面顺序17小节", beatsPerBar: 3, events: events)
+    }()
 }
