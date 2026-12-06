@@ -708,14 +708,14 @@ extension PianoScore {
 }
 
 extension PianoScore {
-    /// Written 17-bar traversal, including both printed endings, without replaying repeat sections.
+    /// Single pass skips the first ending and takes the second ending: 16 played bars from 17 printed bars.
     static let innocence: PianoScore = {
-        let sourceBars = Array(0..<8) + [15] + Array(16..<24)
+        let sourceBars = Array(0..<7) + [15] + Array(16..<24)
         let events = sourceBars.enumerated().flatMap { writtenBar, expandedBar in
             innocenceRepeated.events.filter { Int($0.beat / 3) == expandedBar }.map {
                 ScoreEvent(beat: $0.beat - Double(expandedBar * 3) + Double(writtenBar * 3), duration: $0.duration, right: $0.right, left: $0.left, noteDurations: $0.noteDurations)
             }
         }
-        return PianoScore(id: "exam-innocence-op100-5", title: "天真烂漫（不反复）", detail: "布格缪勒 Op.100 No.5 · 二级B组 · 公开版 · 谱面顺序17小节", beatsPerBar: 3, events: events)
+        return PianoScore(id: "exam-innocence-op100-5", title: "天真烂漫（不反复）", detail: "布格缪勒 Op.100 No.5 · 二级B组 · 公开版 · 单次演奏16小节 · 使用第二结尾", beatsPerBar: 3, events: events)
     }()
 }
