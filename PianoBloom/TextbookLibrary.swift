@@ -6,7 +6,7 @@ struct TextbookLibrary: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("我的教材书架").font(.largeTitle.bold()).foregroundStyle(Bloom.ink)
-                Text("按你提供的教材版本整理。曲目目录已核对；原谱音符录入后才能进行跟谱评分。")
+                Text("按你提供的教材版本整理。已内置的曲目可直接练习，其他曲目拍照录入并核对后即可跟谱评分。")
                     .font(.subheadline).foregroundStyle(Bloom.lilac)
                 ForEach(PianoTextbook.all) { book in
                     NavigationLink { TextbookContents(book: book, model: model) } label: {
@@ -15,7 +15,7 @@ struct TextbookLibrary: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(book.title).font(.headline).foregroundStyle(Bloom.ink)
                                 Text(book.edition).font(.caption).foregroundStyle(Bloom.lilac)
-                                Text(book.entries.isEmpty ? "版本已确认 · 可从首页拍照录入" : "\(book.entries.count)项目录 · \(model.photoScores.filter { $0.bookID == book.id }.count)首已录入").font(.caption).foregroundStyle(.secondary)
+                                Text(book.entries.isEmpty ? "版本已确认 · 可从首页拍照录入" : "\(book.entries.count)项目录 · \(Set(model.photoScores.filter { $0.bookID == book.id }.compactMap(\.entryID)).union(book.entries.filter { $0.bundledScore != nil }.map(\.id)).count)首已录入").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right").foregroundStyle(Bloom.pink)
@@ -53,7 +53,7 @@ private struct TextbookContents: View {
                 if !book.entries.isEmpty {
                     TextField("搜索曲名或作曲家", text: $query).textFieldStyle(.roundedBorder)
                 }
-                Label(book.entries.isEmpty ? "待补充目录和曲谱页" : "点击拍照录入，核对保存后可练习", systemImage: "book.closed")
+                Label(book.entries.isEmpty ? "待补充目录和曲谱页" : "内置曲目可直接练，其余可拍照录入", systemImage: "book.closed")
                     .font(.subheadline).foregroundStyle(Bloom.lilac).padding(14).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white, in: RoundedRectangle(cornerRadius: 16))
                 ForEach(book.groups.filter { group in visible.contains(where: { $0.group == group }) }, id: \.self) { group in
@@ -68,6 +68,9 @@ private struct TextbookContents: View {
                             VStack(alignment: .trailing, spacing: 5) {
                                 Text("第\(entry.page)页").font(.caption.bold()).foregroundStyle(Bloom.lilac)
                                 if let record = model.photoScores.last(where: { $0.bookID == book.id && $0.entryID == entry.id }), let score = try? record.draft.score(id: record.id) {
+                                    Button("练这首") { model.select(score); model.beginFree(); performing = true }.buttonStyle(.borderedProminent)
+                                } else if let score = entry.bundledScore {
+                                    Text("已内置 · 公开版").font(.caption).foregroundStyle(Bloom.mint)
                                     Button("练这首") { model.select(score); model.beginFree(); performing = true }.buttonStyle(.borderedProminent)
                                 } else {
                                     Button("拍照录入") { importEntry = entry }.buttonStyle(.bordered)

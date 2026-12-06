@@ -35,7 +35,7 @@ struct GardenHome: View {
     @State private var solfege = false
     @State private var settings = false
     @State private var history = false
-    @State private var hanon = false
+    @State private var libraryCategory = 0
     @State private var photoImport: PhotoScoreImportStart?
     @State private var searchText = ""
     var body: some View {
@@ -138,7 +138,14 @@ struct GardenHome: View {
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading).background(.white, in: RoundedRectangle(cornerRadius: 26))
     }
     private var filteredScores: [PianoScore] {
-        PianoScore.all.filter { searchText.isEmpty ? $0.isHanon == hanon : $0.title.localizedCaseInsensitiveContains(searchText) }
+        PianoScore.all.filter { score in
+            if !searchText.isEmpty { return score.title.localizedCaseInsensitiveContains(searchText) }
+            switch libraryCategory {
+            case 1: return score.isHanon
+            case 2: return score.id.hasPrefix("exam-")
+            default: return !score.isHanon && !score.id.hasPrefix("exam-")
+            }
+        }
     }
     private var library: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -185,7 +192,7 @@ struct GardenHome: View {
             }
             TextField("搜索曲名，如：小星星、哈农", text: $searchText)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("搜索曲谱")
-            Picker("曲库", selection: $hanon) { Text("星星启蒙").tag(false); Text("哈农花园").tag(true) }.pickerStyle(.segmented)
+            Picker("曲库", selection: $libraryCategory) { Text("星星启蒙").tag(0); Text("哈农花园").tag(1); Text("考级曲目").tag(2) }.pickerStyle(.segmented)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                 ForEach(filteredScores) { score in
                     ScoreTile(score: score, selected: score.id == model.score.id) { model.select(score) }

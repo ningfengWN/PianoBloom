@@ -6,6 +6,7 @@ struct TextbookEntry: Identifiable {
     let page: Int
     let group: String
     let credit: String
+    var bundledScore: PianoScore? { id == "ccm-2-B组-2" ? PianoScore.innocence : nil }
 }
 
 struct PianoTextbook: Identifiable {

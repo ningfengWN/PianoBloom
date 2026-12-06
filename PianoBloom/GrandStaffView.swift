@@ -136,13 +136,15 @@ struct StaffSystem: View {
             let leftPitches = score.events[start..<end].flatMap(\.left).sorted()
             let lowTreble = !leftPitches.isEmpty && leftPitches[leftPitches.count / 2] >= 60
             func y(_ note: Int, lower: Bool) -> CGFloat {
-                if lower && !lowTreble { return lowBottom - CGFloat(Music.staffStep(note) + 10) * 5 }
-                return (lower ? lowBottom : topBottom) + 10 - CGFloat(Music.staffStep(note)) * 5
+                let flat = score.id == PianoScore.innocence.id && [8,10].contains(note % 12)
+                let step = Music.staffStep(note) + (flat ? 1 : 0)
+                if lower && !lowTreble { return lowBottom - CGFloat(step + 10) * 5 }
+                return (lower ? lowBottom : topBottom) + 10 - CGFloat(step) * 5
             }
             func stemGeometry(_ index: Int, lower: Bool) -> (x: CGFloat, head: CGFloat, end: CGFloat, up: Bool) {
                 let event = score.events[index]
                 let pitches = lower ? event.left : event.right
-                let group = (start..<end).filter { event.duration <= 0.5 && score.events[$0].duration <= 0.5 && floor(score.events[$0].beat) == floor(event.beat) }
+                let group = (start..<end).filter { event.notationDuration(lower: lower) <= 0.5 && score.events[$0].notationDuration(lower: lower) <= 0.5 && floor(score.events[$0].beat) == floor(event.beat) }
                 let groupYs = (group.isEmpty ? [index] : group).flatMap { lower ? score.events[$0].left : score.events[$0].right }.map { y($0, lower: lower) }
                 let bottom = lower ? lowBottom : topBottom
                 let average = groupYs.reduce(0, +) / CGFloat(max(1, groupYs.count))
@@ -204,6 +206,7 @@ struct StaffSystem: View {
                 for index in start..<end {
                     let event = score.events[index]
                     let notes = lower ? event.left : event.right
+                    let duration = event.notationDuration(lower: lower)
                     let centerX = x(event.beat)
                     let judgment = enabled ? judgments[index] : nil
                     let current = index == position
@@ -225,13 +228,20 @@ struct StaffSystem: View {
                         }
                     }
                     if notes.isEmpty {
+                        let sustained = score.events[..<index].contains { earlier in
+                            (lower ? earlier.left : earlier.right).contains { note in
+                                earlier.noteDurations[note] != nil && earlier.beat + earlier.duration(for: note) > event.beat
+                            }
+                        }
+                        if sustained { continue }
                         text("𝄽", CGPoint(x: centerX, y: bottom - 20), .system(size: 24), paint)
                         continue
                     }
                     for note in notes {
                         let centerY = y(note, lower: lower)
-                        if score.id.hasPrefix("photo-"), [1,3,6,8,10].contains(note % 12) {
-                            text("♯", CGPoint(x: centerX - 13, y: centerY), .system(size: 14), paint)
+                        if (score.id.hasPrefix("photo-") || score.id == PianoScore.innocence.id), [1,3,6,8,10].contains(note % 12) {
+                            let accidental = score.id == PianoScore.innocence.id && [8,10].contains(note % 12) ? "♭" : "♯"
+                            text(accidental, CGPoint(x: centerX - 13, y: centerY), .system(size: 14), paint)
                         }
                         let staffTop = bottom - 40
                         if centerY >= bottom + gap || centerY <= staffTop - gap {
@@ -244,8 +254,11 @@ struct StaffSystem: View {
                             context.stroke(ledger, with: .color(paint), lineWidth: 1.3)
                         }
                         let head = Path(ellipseIn: CGRect(x: centerX - 5.5, y: centerY - 3.6, width: 11, height: 7.2))
-                        if event.duration >= 2 { context.stroke(head, with: .color(paint), lineWidth: 1.8) }
+                        if event.duration(for: note) >= 2 { context.stroke(head, with: .color(paint), lineWidth: 1.8) }
                         else { context.fill(head, with: .color(paint)) }
+                        if [0.75,1.5,3.0].contains(event.duration(for: note)) {
+                            context.fill(Path(ellipseIn: CGRect(x: centerX + 9, y: centerY - 2, width: 3, height: 3)), with: .color(paint))
+                        }
                         if judgment?.grade == .early || judgment?.grade == .late {
                             let offset: CGFloat = judgment?.grade == .early ? -8 : 8
                             let shadow = Path(ellipseIn: CGRect(x: centerX - 5.5 + offset, y: centerY - 3.6, width: 11, height: 7.2))
@@ -275,14 +288,14 @@ struct StaffSystem: View {
                     // Beams are grouped by beat (never across barlines); half and quarter notes retain their stems.
                     let stem = stemGeometry(index, lower: lower)
                     let stemY = stem.head, up = stem.up, stemX = stem.x, stemEnd = stem.end
-                    if event.duration < 4 {
+                    if duration < 4 {
                         var stem = Path(); stem.move(to: CGPoint(x: stemX, y: stemY)); stem.addLine(to: CGPoint(x: stemX, y: stemEnd))
                         context.stroke(stem, with: .color(paint), lineWidth: 1.75)
                     }
-                    if event.duration <= 0.5 {
+                    if duration <= 0.5 {
                         let nextIndex = index + 1
-                        let link = nextIndex < end && score.events[nextIndex].duration <= 0.5 && floor(event.beat) == floor(score.events[nextIndex].beat)
-                        let previousLink = index > start && score.events[index - 1].duration <= 0.5 && floor(event.beat) == floor(score.events[index - 1].beat)
+                        let link = nextIndex < end && score.events[nextIndex].notationDuration(lower: lower) <= 0.5 && floor(event.beat) == floor(score.events[nextIndex].beat)
+                        let previousLink = index > start && score.events[index - 1].notationDuration(lower: lower) <= 0.5 && floor(event.beat) == floor(score.events[index - 1].beat)
                         if link {
                             let next = score.events[nextIndex]
                             let nextNotes = lower ? next.left : next.right
@@ -290,14 +303,14 @@ struct StaffSystem: View {
                                 _ = nextNote
                                 let nextStem = stemGeometry(nextIndex, lower: lower)
                                 let nextX = nextStem.x, nextEnd = nextStem.end
-                                for beam in 0..<(event.duration <= 0.25 ? 2 : 1) {
+                                for beam in 0..<(duration <= 0.25 ? 2 : 1) {
                                     let shift = CGFloat(beam) * (up ? 5 : -5)
                                     var path = Path(); path.move(to: CGPoint(x: stemX, y: stemEnd + shift)); path.addLine(to: CGPoint(x: nextX, y: nextEnd + shift))
                                     context.stroke(path, with: .color(paint), lineWidth: 2.5)
                                 }
                             }
                         } else if !previousLink {
-                            text(event.duration <= 0.25 ? "𝅘𝅥𝅯" : "♪", CGPoint(x: stemX + 5, y: stemEnd + 8), .system(size: 14), paint)
+                            text(duration <= 0.25 ? "𝅘𝅥𝅯" : "♪", CGPoint(x: stemX + 5, y: stemEnd + 8), .system(size: 14), paint)
                         }
                     }
                 }

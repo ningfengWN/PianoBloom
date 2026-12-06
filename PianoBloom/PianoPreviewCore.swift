@@ -72,10 +72,10 @@ enum PianoPreviewAudio {
             var samples = [Double](repeating: 0, count: min(Int(rate), count - base))
             for event in score.events {
                 let start = Int(event.beat * beatSeconds * rate)
-                let duration = event.duration * beatSeconds * 0.9 + 0.1
-                let lower = max(base, start), upper = min(base + samples.count, start + Int(duration * rate))
-                guard lower < upper else { continue }
                 for note in event.pitches(hands) {
+                    let duration = event.duration(for: note) * beatSeconds * 0.9 + 0.1
+                    let lower = max(base, start), upper = min(base + samples.count, start + Int(duration * rate))
+                    guard lower < upper else { continue }
                     let frequency = Music.frequency(note)
                     for absolute in lower..<upper {
                         let t = Double(absolute - start) / rate

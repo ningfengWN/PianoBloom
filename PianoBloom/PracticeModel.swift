@@ -302,7 +302,9 @@ final class PracticeModel: ObservableObject {
                     }
                     guard let index = excerpt.events.lastIndex(where: { $0.beat <= beat }) else { self.heard = []; return }
                     self.demoPosition = index
-                    self.heard = beat < excerpt.events[index].beat + excerpt.events[index].duration ? excerpt.events[index].pitches(selectedHands) : []
+                    self.heard = excerpt.events.prefix(index + 1).reduce(into: Set<Int>()) { active, event in
+                        active.formUnion(event.pitches(selectedHands).filter { beat < event.beat + event.duration(for: $0) })
+                    }
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }

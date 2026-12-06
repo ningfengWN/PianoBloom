@@ -84,7 +84,7 @@ for exercise in Exercise.hanon {
 
 
 // Full-score integrity and genuine two-hand attribution.
-check(PianoScore.all.count == 23, "all scores available")
+check(PianoScore.all.count == 24, "all scores available")
 check(HanonScores.all[0].events.count == 465, "Hanon 1 original repeat expanded")
 check(HanonScores.all[0].events[0].right == [48] && HanonScores.all[0].events[0].left == [36], "original registers, not fabricated C4 left hand")
 check(HanonScores.all[19].events.last!.pitches(.both) == [36,48,52,60], "Hanon 20 closing four-note chord")
@@ -424,4 +424,16 @@ check(sectionWAV.count < fullPreview.count, "selected section auditions only the
 let streamedPreview = try! PianoPreviewAudio.file(score: selectedPreview, hands: .left, bpm: 60)
 check((try! Data(contentsOf: streamedPreview)) == sectionWAV, "bounded-memory file renderer produces the same audio as WAV rendering")
 try! FileManager.default.removeItem(at: streamedPreview)
+let innocence = PianoScore.innocence
+check(innocence.beatsPerBar == 3 && innocence.length == 96, "Innocence includes both repeats and first/second endings as 32 bars")
+check(innocence.events.first?.right == [81] && innocence.events.first?.left == [53,57,60], "Innocence begins with source A5 and F-major left chord")
+check(innocence.events.first?.duration(for: 53) == 3 && innocence.events.first?.duration(for: 81) == 0.25, "left accompaniment duration is independent of right sixteenths")
+check(innocence.excerpt(0).events.first?.duration(for: 53) == 3, "section selection retains sustained note durations")
+check(innocence.events.flatMap(\.right).max() == 96, "Innocence includes the original high C7 register")
+check(PianoTextbook.examination.entries.first(where: { $0.title == "天真烂漫" })?.bundledScore?.id == innocence.id, "grade-two B-group entry links to the playable bundled score")
+check(innocence.events.reduce(0) { $0 + $1.right.count + $1.left.count } == 414, "expanded Innocence preserves all source pitches across repeats")
+let firstPass = innocence.events.filter { $0.beat < 21 }
+let secondPass = innocence.events.filter { $0.beat >= 24 && $0.beat < 45 }
+check(firstPass.count == secondPass.count && zip(firstPass, secondPass).allSatisfy { a,b in a.right == b.right && a.left == b.left && b.beat - a.beat == 24 }, "first seven bars repeat without repeating the first ending")
+check(innocence.events.first?.notationDuration(lower: true) == 3 && innocence.events.first?.notationDuration(lower: false) == 0.25, "staff displays dotted half accompaniment with sixteenth-note melody")
 print("PASS: \(checks) production core checks")
