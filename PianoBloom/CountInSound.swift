@@ -13,12 +13,20 @@ final class CountInSound {
         for beat in 0..<beats {
             let start = Int(Double(beat) * secondsPerBeat * rate)
             let frequency = beat == beats - 1 ? 1320.0 : 880.0
-            for i in 0..<Int(min(looping ? 0.080 : 0.045, secondsPerBeat * 0.2) * rate) where start + i < samples.count {
+            for i in 0..<Int(min(looping ? 0.120 : 0.045, secondsPerBeat * 0.3) * rate) where start + i < samples.count {
                 let t = Double(i) / rate
                 if looping {
-                    // An unpitched click with a longer body remains audible over piano practice.
-                    let noise = Double.random(in: -1...1)
-                    samples[start + i] = Float(noise * exp(-t * 80) * min(1, t / 0.0007) * (beat == 0 ? 0.90 : 0.62))
+                    // A rounded woodblock: a soft attack, short inharmonic resonances and a quiet tap.
+                    // More sustained energy makes the beat clearer without clipping the output.
+                    let accent = beat == 0
+                    let fundamental = accent ? 1850.0 : 1650.0
+                    let body = (0.60 * sin(2 * .pi * fundamental * t)
+                              + 0.26 * sin(2 * .pi * fundamental * 1.68 * t)
+                              + 0.08 * sin(2 * .pi * fundamental * 2.41 * t)) * exp(-t * 32)
+                    let tap = Double.random(in: -1...1) * 0.06 * exp(-t * 95)
+                    let attack = min(1, t / 0.0015)
+                    let release = min(1, max(0, 0.120 - t) / 0.012)
+                    samples[start + i] = Float((body + tap) * attack * release * (accent ? 0.98 : 0.84))
                 } else {
                     samples[start + i] = Float(sin(2 * .pi * frequency * t) * exp(-t * 90) * min(1, t / 0.002) * 0.22)
                 }

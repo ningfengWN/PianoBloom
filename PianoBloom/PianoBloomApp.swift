@@ -461,7 +461,7 @@ struct PerformanceScreen: View {
             Stepper("慢一点 / 快一点", value: Binding(get: { tempoDraft }, set: {
                 tempoDraft = $0; model.changePracticeTempo($0)
             }), in: 30...120, step: 1)
-            Text("第一拍加重。调速会同步练习速度；弹奏中调速将从当前范围开头重新倒计时。").font(.caption).foregroundStyle(.secondary)
+            Text("音色：圆润木鱼 · 明亮敲击声，第一拍加重。调速会同步练习速度；弹奏中调速将从当前范围开头重新倒计时。").font(.caption).foregroundStyle(.secondary)
             Text("暂停时停止，继续练习时自动跟拍。使用麦克风时建议戴耳机，减少节拍声干扰识音。").font(.caption).foregroundStyle(.secondary)
             Button("完成") { panel = nil }.buttonStyle(.borderedProminent)
         }.tint(Bloom.pink)

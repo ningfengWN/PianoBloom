@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import VisionKit
+import AVFoundation
 import Security
 
 private enum ScanKey {
@@ -84,7 +85,12 @@ struct PhotoScoreImport: View {
     @Environment(\.dismiss) private var dismiss
     @State private var photos: [Data] = []
     @State private var selection: [PhotosPickerItem] = []
-    @State private var camera = false
+    @State private var camera: ScoreCameraSource?
+    @State private var requestingCamera = false
+    @State private var startedSource = false
+    @State private var cameraAlert = false
+    @State private var cameraError = ""
+    @State private var cameraNeedsSettings = false
     @State private var album = false
     @State private var key = ""
     @AppStorage("scoreScanModel") private var scanModel = "gpt-4.1"
@@ -104,10 +110,10 @@ struct PhotoScoreImport: View {
             Form {
                 Section("1 · 拍摄或选择曲谱") {
                     HStack {
-                        Button { camera = true } label: { Label("拍照扫描", systemImage: "camera") }.disabled(!VNDocumentCameraViewController.isSupported || photos.count >= 4 || busy)
+                        Button { openCamera() } label: { Label(requestingCamera ? "正在打开相机…" : "拍照扫描", systemImage: "camera") }.disabled(photos.count >= 4 || busy || requestingCamera)
                         Button { album = true } label: { Label("从相册选择", systemImage: "photo") }.disabled(photos.count >= 4 || busy)
                     }.buttonStyle(.borderless)
-                    if !VNDocumentCameraViewController.isSupported { Text("此设备无法使用扫描相机，请从相册选择照片。").font(.caption) }
+                    if !VNDocumentCameraViewController.isSupported { Text("无法扫描时会使用普通拍照，也可以从相册选择谱页。").font(.caption) }
                     ForEach(photos.indices, id: \.self) { index in
                         VStack {
                             if let image = UIImage(data: photos[index]) { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240) }
@@ -137,19 +143,38 @@ struct PhotoScoreImport: View {
                 reviewSection
             }
             .navigationTitle("添加我的曲谱").navigationBarTitleDisplayMode(.inline).tint(Bloom.pink)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { task?.cancel(); dismiss() } } }
-            .sheet(isPresented: $camera) { ScoreCamera { images in
-                for image in images.prefix(max(0, 4 - photos.count)) { if let data = prepareImage(image) { photos.append(data) } }
-                invalidateResult(); camera = false
-            } failed: { error in message = error; camera = false } }
-            .photosPicker(isPresented: $album, selection: $selection, maxSelectionCount: max(1, 4 - photos.count), matching: .images)
-            .onAppear {
-                if !initialized {
-                    initialized = true; key = ScanKey.load(); title = initialTitle
-                    if start == .camera, VNDocumentCameraViewController.isSupported { camera = true }
-                    else if start != nil { album = true }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { task?.cancel(); dismiss() }.disabled(requestingCamera) } }
+            .fullScreenCover(item: $camera) { source in
+                if source == .document {
+                    ScoreCamera { images in acceptPhotos(images) } failed: { error in
+                        camera = nil; message = error
+                    }
+                } else {
+                    ScorePhotoCamera { image in
+                        if let image { acceptPhotos([image]) } else { camera = nil; message = "已取消拍摄。" }
+                    }
                 }
             }
+            .photosPicker(isPresented: $album, selection: $selection, maxSelectionCount: max(1, 4 - photos.count), matching: .images)
+            .onAppear {
+                if !initialized { initialized = true; key = ScanKey.load(); title = initialTitle }
+            }
+            // Wait for UIKit's presentation completion, rather than opening a second modal in onAppear.
+            .background(ScoreImportPresentationObserver {
+                guard !startedSource else { return }
+                startedSource = true
+                if start == .camera { openCamera() }
+                else if start == .album { album = true }
+            }.frame(width: 0, height: 0))
+            .alert("无法打开相机", isPresented: $cameraAlert) {
+                if cameraNeedsSettings {
+                    Button("前往设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                }
+                Button("从相册选择") { album = true }
+                Button("取消", role: .cancel) {}
+            } message: { Text(cameraError) }
             .scrollDismissesKeyboard(.interactively)
             .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("收起键盘") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) } } }
             .onChange(of: selection) { items in
@@ -167,7 +192,41 @@ struct PhotoScoreImport: View {
             .onChange(of: title) { _ in reviewed = false }
             .onChange(of: beatsPerBar) { _ in reviewed = false }
             .onDisappear { task?.cancel() }
-        }.interactiveDismissDisabled(busy)
+        }.interactiveDismissDisabled(busy || requestingCamera)
+    }
+    private func openCamera() {
+        guard photos.count < 4, !busy, !requestingCamera else { return }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            cameraNeedsSettings = false
+            cameraError = "当前设备没有可用相机，请从相册选择曲谱照片。"; cameraAlert = true
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            camera = VNDocumentCameraViewController.isSupported ? .document : .photo
+        case .notDetermined:
+            requestingCamera = true
+            AVCaptureDevice.requestAccess(for: .video) { allowed in
+                DispatchQueue.main.async {
+                    requestingCamera = false
+                    if allowed { camera = VNDocumentCameraViewController.isSupported ? .document : .photo }
+                    else { cameraPermissionDenied() }
+                }
+            }
+        case .denied, .restricted: cameraPermissionDenied()
+        @unknown default: cameraPermissionDenied()
+        }
+    }
+    private func cameraPermissionDenied() {
+        cameraNeedsSettings = AVCaptureDevice.authorizationStatus(for: .video) == .denied
+        cameraError = cameraNeedsSettings ? "相机权限尚未开启。请在设置中允许琴芽使用相机，或从相册选择谱页。" : "相机受到设备或家长控制限制，请从相册选择谱页。"
+        cameraAlert = true
+    }
+    private func acceptPhotos(_ images: [UIImage]) {
+        for image in images.prefix(max(0, 4 - photos.count)) {
+            if let data = prepareImage(image) { photos.append(data) }
+        }
+        invalidateResult(); camera = nil
     }
     private var reviewSection: some View {
         Section("3 · 对照照片核对并保存") {
@@ -241,6 +300,50 @@ private struct EditableScoreEvent: Equatable, Identifiable {
         right = event.right.map(Music.name).joined(separator: " "); left = event.left.map(Music.name).joined(separator: " ")
     }
 }
+private enum ScoreCameraSource: String, Identifiable {
+    case document, photo
+    var id: String { rawValue }
+}
+
+/// SwiftUI onAppear precedes the enclosing sheet's presentation completion.
+/// This UIKit callback starts the camera/picker only once the import screen is visible.
+private struct ScoreImportPresentationObserver: UIViewControllerRepresentable {
+    let appeared: () -> Void
+    func makeUIViewController(context: Context) -> Observer {
+        let controller = Observer(); controller.appeared = appeared
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+    func updateUIViewController(_ controller: Observer, context: Context) { controller.appeared = appeared }
+    final class Observer: UIViewController {
+        var appeared: (() -> Void)?
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            DispatchQueue.main.async { [weak self] in self?.appeared?() }
+        }
+    }
+}
+
+private struct ScorePhotoCamera: UIViewControllerRepresentable {
+    let completion: (UIImage?) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let controller = UIImagePickerController()
+        controller.sourceType = .camera; controller.delegate = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: ScorePhotoCamera
+        init(_ parent: ScorePhotoCamera) { self.parent = parent }
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            parent.completion(info[.originalImage] as? UIImage)
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.completion(nil) }
+    }
+}
+
 private struct ScoreCamera: UIViewControllerRepresentable {
     let completion: ([UIImage]) -> Void
     let failed: (String) -> Void
