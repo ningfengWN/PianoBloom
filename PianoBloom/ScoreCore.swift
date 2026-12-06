@@ -153,6 +153,10 @@ struct Performance {
     let style: PlayStyle
     let bpm: Double
     let waitForCorrect: Bool
+    let adaptiveFlow: Bool
+    private var flowCursor = 0
+    private var phaseOffset = 0.0
+    private var recovery: (index: Int, time: Double)?
     private(set) var judgments: [Int: EventJudgment] = [:]
     private(set) var position = 0
     private(set) var epoch: Double?
@@ -177,7 +181,7 @@ struct Performance {
         let pendingMistakes = waitForCorrect ? mistakePositions.filter { judgments[$0] == nil }.count : 0
         let denominator = finished ? score.events.filter { !$0.pitches(hands).isEmpty }.count : judgments.count + pendingMistakes
         let correctedMistakes = mistakePositions.filter { judgments[$0] != nil }.count
-        let firstTryCorrect = waitForCorrect ? max(0, correctCount - correctedMistakes) : correctCount
+        let firstTryCorrect = (waitForCorrect || adaptiveFlow) ? max(0, correctCount - correctedMistakes) : correctCount
         return Int((100 * Double(firstTryCorrect) / Double(max(1, denominator))).rounded())
     }
     var rhythmScore: Int? {
@@ -189,14 +193,15 @@ struct Performance {
         let denominator = finished ? score.events.filter { !$0.pitches(hands).isEmpty }.count : judgments.count
         return Int((100 * sum / Double(max(1, denominator))).rounded())
     }
-    init(score: PianoScore, hands: PracticeHands, style: PlayStyle, bpm: Double, waitForCorrect: Bool = false) {
+    init(score: PianoScore, hands: PracticeHands, style: PlayStyle, bpm: Double, waitForCorrect: Bool = false, adaptiveFlow: Bool = false) {
         self.score = score; self.hands = hands; self.style = style; self.bpm = min(160, max(20, bpm))
         self.waitForCorrect = waitForCorrect && style == .follow
+        self.adaptiveFlow = adaptiveFlow && style == .rhythm
     }
     mutating func start(at time: Double) {
         if let pauseTime, let epoch { self.epoch = epoch + time - pauseTime; self.pauseTime = nil }
         else if epoch == nil { epoch = time + Double(score.beatsPerBar) * secondsPerBeat }
-        pending = []; pendingTime = nil; suppressUntil = -Double.infinity
+        pending = []; pendingTime = nil; suppressUntil = -Double.infinity; recovery = nil
         if style == .follow { skipSilentStaff() }
     }
     private mutating func skipSilentStaff() {
@@ -207,18 +212,21 @@ struct Performance {
         guard epoch != nil, pauseTime == nil else { return }
         pauseTime = time; pending = []; pendingTime = nil
     }
-    func beat(at time: Double) -> Double { ((pauseTime ?? time) - (epoch ?? time)) / secondsPerBeat }
-    func expectedTime(_ index: Int) -> Double { (epoch ?? 0) + score.events[index].beat * secondsPerBeat }
+    func beat(at time: Double) -> Double { ((pauseTime ?? time) - (epoch ?? time) - phaseOffset) / secondsPerBeat }
+    func expectedTime(_ index: Int) -> Double { (epoch ?? 0) + score.events[index].beat * secondsPerBeat + phaseOffset }
     mutating func tick(at time: Double) {
         guard style == .rhythm, epoch != nil, pauseTime == nil, !finished else { return }
         while position < score.events.count, time > expectedTime(position) + window {
             if !score.events[position].pitches(hands).isEmpty && judgments[position] == nil { judgments[position] = EventJudgment(grade: .missed, error: nil, heard: []) }
             position += 1; pending = []; pendingTime = nil
         }
-        if position == score.events.count, time >= (epoch ?? time) + score.length * secondsPerBeat { finished = true }
+        if position == score.events.count, time >= (epoch ?? time) + score.length * secondsPerBeat + phaseOffset {
+            if !adaptiveFlow || flowCursor >= score.events.count || time > (epoch ?? time) + score.length * secondsPerBeat + phaseOffset + 30 { finished = true }
+        }
     }
     @discardableResult mutating func play(_ notes: Set<Int>, at time: Double, groupingWindow: Double = 0.09) -> NoteGrade? {
         guard !finished, pauseTime == nil, let epoch, !notes.isEmpty else { return nil }
+        if adaptiveFlow { return playAligned(notes, at: time, groupingWindow: groupingWindow) }
         if style == .rhythm { tick(at: time); if time < epoch - window { return nil } }
         else if time < epoch { return nil }
         guard position < score.events.count, time >= suppressUntil else { return nil }
@@ -251,6 +259,55 @@ struct Performance {
         if style == .follow { skipSilentStaff() }
         return grade
     }
+    // Keep a score cursor separate from the clock. Two consecutive onsets are required to skip ahead.
+    private mutating func playAligned(_ notes: Set<Int>, at time: Double, groupingWindow: Double) -> NoteGrade? {
+        guard time >= (epoch ?? time), time >= suppressUntil else { return nil }
+        while flowCursor < score.events.count && score.events[flowCursor].pitches(hands).isEmpty { flowCursor += 1 }
+        guard flowCursor < score.events.count else { return nil }
+        if let pendingTime, time - pendingTime > groupingWindow { pending = []; self.pendingTime = nil }
+        if pendingTime == nil { pendingTime = time }
+        pending.formUnion(notes)
+        let target = score.events[flowCursor].pitches(hands)
+        if pending.isSubset(of: target) {
+            guard pending == target else { return nil }
+            recovery = nil
+            let grade = commitAligned(flowCursor, at: pendingTime ?? time)
+            pending = []; pendingTime = nil
+            return grade
+        }
+        let heard = pending; pending = []; pendingTime = nil
+        if let candidate = recovery {
+            let next = ((candidate.index + 1)..<score.events.count).first { !score.events[$0].pitches(hands).isEmpty }
+            if let next, time > candidate.time + groupingWindow, time - candidate.time < 8, score.events[next].pitches(hands) == heard {
+                for skipped in flowCursor..<candidate.index where !score.events[skipped].pitches(hands).isEmpty {
+                    if judgments[skipped] == nil { judgments[skipped] = EventJudgment(grade: .missed, error: nil, heard: []) }
+                }
+                _ = commitAligned(candidate.index, at: candidate.time)
+                recovery = nil
+                return commitAligned(next, at: time)
+            }
+        }
+        let limit = min(score.events.count, flowCursor + 5)
+        if let next = ((flowCursor + 1)..<limit).first(where: { score.events[$0].pitches(hands) == heard }) {
+            recovery = (next, time)
+            return nil
+        }
+        recovery = nil
+        mistakePositions.insert(flowCursor); mistakes += 1
+        judgments[flowCursor] = EventJudgment(grade: .wrong, error: time - expectedTime(flowCursor), heard: heard)
+        suppressUntil = time + groupingWindow
+        return .wrong
+    }
+    private mutating func commitAligned(_ index: Int, at time: Double) -> NoteGrade {
+        let error = time - expectedTime(index)
+        let grade: NoteGrade = abs(error) <= window * 0.3 ? .perfect : error < 0 ? .early : .late
+        judgments[index] = EventJudgment(grade: grade, error: error, heard: score.events[index].pitches(hands))
+        // Correct the position clock after recording the timing error, so pauses still lower the rhythm score.
+        phaseOffset += error
+        flowCursor = index + 1; position = flowCursor
+        return grade
+    }
+
 }
 
 /// Byte-stream parser shared by all CoreMIDI packets for one source.

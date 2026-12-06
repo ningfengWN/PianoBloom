@@ -100,6 +100,7 @@ struct PolyphonicGate {
     private var lastEvent = -Double.infinity
     private var quietSince: Double?
     private var attack: Double?
+    private var consumedOnset = -Double.infinity
     mutating func reset() { self = PolyphonicGate() }
     mutating func process(_ frame: PolyphonicFrame, threshold: Double) -> (Set<Int>, Double)? {
         if frame.rms < threshold {
@@ -108,12 +109,14 @@ struct PolyphonicGate {
             return nil
         }
         quietSince = nil
-        if let onset = frame.onsetTime, onset > lastEvent + 0.1 { attack = onset }
+        if let onset = frame.onsetTime, onset > consumedOnset + 0.015 { attack = onset }
         guard frame.confidence >= 0.64, !frame.notes.isEmpty else { candidate = []; return nil }
         if candidate != frame.notes { candidate = frame.notes; since = frame.time; return nil }
         guard frame.time - since >= 0.03, frame.time - lastEvent > 0.10 else { return nil }
+        if (frame.onsetTime != nil || consumedOnset.isFinite) && attack == nil { return nil }
         guard emitted != candidate || attack != nil else { return nil }
         let time = attack ?? max(frame.time - 0.07, since - 0.03)
+        if let attack { consumedOnset = attack }
         emitted = candidate; attack = nil; lastEvent = frame.time
         return (candidate, time)
     }

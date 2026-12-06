@@ -242,7 +242,7 @@ final class PracticeModel: ObservableObject {
     func selectSection(_ bar: Int?) { sectionBar = bar; restart() }
     func restart() {
         pause()
-        performance = Performance(score: currentScore, hands: hands, style: style, bpm: bpm, waitForCorrect: practiceMode.waitsForCorrect)
+        performance = Performance(score: currentScore, hands: hands, style: style, bpm: bpm, waitForCorrect: practiceMode.waitsForCorrect, adaptiveFlow: practiceMode == .flow)
         elapsed = 0; recordingResult = false; latestResult = nil; showResult = false; lastGrade = nil
         feedback = practiceMode.instruction
     }
@@ -427,7 +427,7 @@ final class PracticeModel: ObservableObject {
             if let (notes, time) = polyGate.process(poly, threshold: threshold) { accept(notes, at: time) }
         } else {
             if let f = frame.frequency, frame.rms >= threshold { heard = [Int(Music.pitch(f, reference: reference).rounded())] } else { heard = [] }
-            if let note = gate.process(frame, reference: reference, threshold: threshold) { accept([note], at: frame.time - 0.07) }
+            if let note = gate.process(frame, reference: reference, threshold: threshold) { accept([note], at: frame.onsetTime ?? (frame.time - 0.07)) }
         }
     }
     private func accept(_ notes: Set<Int>, at time: Double) {

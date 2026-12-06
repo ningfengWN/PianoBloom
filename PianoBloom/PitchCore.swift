@@ -115,6 +115,7 @@ struct NoteGate {
     private var quietSince: Double?
     private var previousRMS = 0.0
     private var armed = true
+    private var consumedOnset = -Double.infinity
     mutating func reset() { self = NoteGate() }
     mutating func process(_ frame: PitchFrame, reference: Double, threshold: Double) -> Int? {
         defer { previousRMS = frame.rms }
@@ -135,7 +136,12 @@ struct NoteGate {
         guard abs(pitch - Double(midi)) <= 0.40 else { candidate = nil; return nil }
         if candidate != midi { candidate = midi; candidateSince = frame.time; return nil }
         guard frame.time - candidateSince >= 0.055, frame.time - lastEvent >= 0.08 else { return nil }
-        guard armed || emitted != midi else { return nil }
+        if consumedOnset.isFinite && frame.onsetTime == nil { return nil }
+        if let onset = frame.onsetTime {
+            guard onset > consumedOnset + 0.015 else { return nil }
+            consumedOnset = onset
+        }
+        guard armed || emitted != midi || frame.onsetTime != nil else { return nil }
         armed = false; emitted = midi; lastEvent = frame.time
         return midi
     }
