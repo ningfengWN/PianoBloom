@@ -608,3 +608,44 @@ extension PianoScore {
             ScoreEvent(beat: 94.0, duration: 2.0, right: [57, 65], left: [41], noteDurations: [41: 1.0, 57: 1.0, 65: 1.0])
     ])
 }
+
+/// Derive silence independently for each hand, including held notes from earlier measures.
+struct ScoreRest: Equatable {
+    let beat: Double
+    let duration: Double
+    let wholeMeasure: Bool
+}
+extension PianoScore {
+    func rests(hands: PracticeHands, bars: Range<Int>) -> [ScoreRest] {
+        let sounding = events.flatMap { event in
+            event.pitches(hands).map { note in (event.beat, event.beat + event.duration(for: note)) }
+        }.sorted { $0.0 < $1.0 }
+        var result: [ScoreRest] = []
+        for bar in bars {
+            let start = Double(bar * beatsPerBar), end = start + Double(beatsPerBar)
+            let intervals = sounding.filter { $0.0 < end && $0.1 > start }
+            if intervals.isEmpty {
+                result.append(ScoreRest(beat: start, duration: Double(beatsPerBar), wholeMeasure: true))
+                continue
+            }
+            func appendGap(_ from: Double, _ to: Double) {
+                var cursor = from
+                while to - cursor > 0.0001 {
+                    let value = [2.0,1,0.5,0.25,0.125,0.0625].first {
+                        $0 <= to - cursor + 0.0001 && abs(cursor / $0 - (cursor / $0).rounded()) < 0.0001
+                    } ?? (to - cursor)
+                    result.append(ScoreRest(beat: cursor, duration: value, wholeMeasure: false))
+                    cursor += value
+                }
+            }
+            var cursor = start
+            for interval in intervals {
+                let next = max(start, interval.0)
+                if next > cursor { appendGap(cursor, next) }
+                cursor = max(cursor, min(end, interval.1))
+            }
+            if cursor < end { appendGap(cursor, end) }
+        }
+        return result
+    }
+}

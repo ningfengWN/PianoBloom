@@ -157,6 +157,49 @@ struct StaffSystem: View {
             func text(_ string: String, _ point: CGPoint, _ font: Font, _ color: Color, anchor: UnitPoint = .center) {
                 context.draw(Text(string).font(font).foregroundColor(color), at: point, anchor: anchor)
             }
+            func drawRest(_ rest: ScoreRest, bottom: CGFloat, color: Color) {
+                let centerX = rest.wholeMeasure ? x(rest.beat + rest.duration / 2) : x(rest.beat)
+                let centerY = bottom - 20
+                if rest.wholeMeasure || rest.duration >= 4 {
+                    context.fill(Path(CGRect(x: centerX - 6, y: bottom - 30, width: 12, height: 5)), with: .color(color))
+                } else if rest.duration >= 2 {
+                    context.fill(Path(CGRect(x: centerX - 6, y: bottom - 25, width: 12, height: 5)), with: .color(color))
+                } else if rest.duration >= 1 {
+                    var restPath = Path()
+                    restPath.move(to: CGPoint(x: centerX - 3, y: centerY - 16))
+                    restPath.addLine(to: CGPoint(x: centerX + 4, y: centerY - 7))
+                    restPath.addLine(to: CGPoint(x: centerX - 3, y: centerY + 1))
+                    restPath.addLine(to: CGPoint(x: centerX + 4, y: centerY + 8))
+                    restPath.addCurve(to: CGPoint(x: centerX - 2, y: centerY + 17), control1: CGPoint(x: centerX - 8, y: centerY + 4), control2: CGPoint(x: centerX - 8, y: centerY + 13))
+                    context.stroke(restPath, with: .color(color), style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
+                } else {
+                    let flags = rest.duration <= 0.0625 ? 4 : rest.duration <= 0.125 ? 3 : rest.duration <= 0.25 ? 2 : 1
+                    let top = centerY - 9
+                    var tail = Path()
+                    tail.move(to: CGPoint(x: centerX + 5, y: top - 2))
+                    tail.addLine(to: CGPoint(x: centerX - 2, y: top + 16 + CGFloat(flags - 1) * 6))
+                    context.stroke(tail, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                    for flag in 0..<flags {
+                        let y = top + CGFloat(flag) * 6
+                        context.fill(Path(ellipseIn: CGRect(x: centerX - 4, y: y - 3, width: 5, height: 5)), with: .color(color))
+                        var hook = Path(); hook.move(to: CGPoint(x: centerX - 2, y: y + 1))
+                        hook.addQuadCurve(to: CGPoint(x: centerX + 4 - CGFloat(flag), y: y - 2), control: CGPoint(x: centerX + 3, y: y + 4))
+                        context.stroke(hook, with: .color(color), lineWidth: 1.5)
+                    }
+                }
+            }
+            func drawFlags(x: CGFloat, end: CGFloat, up: Bool, duration: Double, color: Color) {
+                let count = duration <= 0.0625 ? 4 : duration <= 0.125 ? 3 : duration <= 0.25 ? 2 : 1
+                let direction: CGFloat = up ? 1 : -1
+                for flag in 0..<count {
+                    let y = end + direction * CGFloat(flag) * 5
+                    var path = Path(); path.move(to: CGPoint(x: x, y: y))
+                    path.addCurve(to: CGPoint(x: x + 5, y: y + direction * 17), control1: CGPoint(x: x + 1, y: y + direction * 8), control2: CGPoint(x: x + 14, y: y + direction * 7))
+                    path.addCurve(to: CGPoint(x: x, y: y + direction * 4), control1: CGPoint(x: x + 10, y: y + direction * 8), control2: CGPoint(x: x + 2, y: y + direction * 9))
+                    path.closeSubpath()
+                    context.fill(path, with: .color(color))
+                }
+            }
             let weakIndices = mistakePositions.union(judgments.filter { $0.value.grade != .perfect }.map(\.key))
             let weakBars = Set(weakIndices.filter { $0 < score.events.count }.map { Int(score.events[$0].beat) / score.beatsPerBar })
             for bar in weakBars {
@@ -227,16 +270,7 @@ struct StaffSystem: View {
                             text("\(Int(event.beat) / score.beatsPerBar + 1)", CGPoint(x: centerX - 12, y: 5), .system(size: 9), .secondary)
                         }
                     }
-                    if notes.isEmpty {
-                        let sustained = score.events[..<index].contains { earlier in
-                            (lower ? earlier.left : earlier.right).contains { note in
-                                earlier.noteDurations[note] != nil && earlier.beat + earlier.duration(for: note) > event.beat
-                            }
-                        }
-                        if sustained { continue }
-                        text("𝄽", CGPoint(x: centerX, y: bottom - 20), .system(size: 24), paint)
-                        continue
-                    }
+                    if notes.isEmpty { continue }
                     for note in notes {
                         let centerY = y(note, lower: lower)
                         if (score.id.hasPrefix("photo-") || score.id == PianoScore.innocence.id), [1,3,6,8,10].contains(note % 12) {
@@ -294,8 +328,8 @@ struct StaffSystem: View {
                     }
                     if duration <= 0.5 {
                         let nextIndex = index + 1
-                        let link = nextIndex < end && score.events[nextIndex].notationDuration(lower: lower) <= 0.5 && floor(event.beat) == floor(score.events[nextIndex].beat)
-                        let previousLink = index > start && score.events[index - 1].notationDuration(lower: lower) <= 0.5 && floor(event.beat) == floor(score.events[index - 1].beat)
+                        let link = nextIndex < end && !(lower ? score.events[nextIndex].left : score.events[nextIndex].right).isEmpty && score.events[nextIndex].notationDuration(lower: lower) <= 0.5 && event.beat + duration >= score.events[nextIndex].beat - 0.0001 && floor(event.beat) == floor(score.events[nextIndex].beat)
+                        let previousLink = index > start && !(lower ? score.events[index - 1].left : score.events[index - 1].right).isEmpty && score.events[index - 1].notationDuration(lower: lower) <= 0.5 && score.events[index - 1].beat + score.events[index - 1].notationDuration(lower: lower) >= event.beat - 0.0001 && floor(event.beat) == floor(score.events[index - 1].beat)
                         if link {
                             let next = score.events[nextIndex]
                             let nextNotes = lower ? next.left : next.right
@@ -310,9 +344,12 @@ struct StaffSystem: View {
                                 }
                             }
                         } else if !previousLink {
-                            text(duration <= 0.25 ? "𝅘𝅥𝅯" : "♪", CGPoint(x: stemX + 5, y: stemEnd + 8), .system(size: 14), paint)
+                            drawFlags(x: stemX, end: stemEnd, up: up, duration: duration, color: paint)
                         }
                     }
+                }
+                for rest in score.rests(hands: lower ? .left : .right, bars: measureRange) {
+                    drawRest(rest, bottom: bottom, color: ink.opacity(opacity))
                 }
                 var final = Path(); final.move(to: CGPoint(x: right, y: bottom - 40)); final.addLine(to: CGPoint(x: right, y: bottom))
                 context.stroke(final, with: .color(ink.opacity(0.4)), lineWidth: end == score.events.count ? 2 : 1)

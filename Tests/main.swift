@@ -436,4 +436,11 @@ let firstPass = innocence.events.filter { $0.beat < 21 }
 let secondPass = innocence.events.filter { $0.beat >= 24 && $0.beat < 45 }
 check(firstPass.count == secondPass.count && zip(firstPass, secondPass).allSatisfy { a,b in a.right == b.right && a.left == b.left && b.beat - a.beat == 24 }, "first seven bars repeat without repeating the first ending")
 check(innocence.events.first?.notationDuration(lower: true) == 3 && innocence.events.first?.notationDuration(lower: false) == 0.25, "staff displays dotted half accompaniment with sixteenth-note melody")
+let firstBarLeftRests = PianoScore.innocence.rests(hands: .left, bars: 0..<1)
+check(firstBarLeftRests.isEmpty, "held left chord has no false rests under right-hand sixteenths")
+let secondBarRightRests = PianoScore.innocence.rests(hands: .right, bars: 1..<2)
+check(secondBarRightRests == [ScoreRest(beat: 5, duration: 1, wholeMeasure: false)], "Innocence bar two ends with the source quarter rest")
+let silentLeftBar = repeatVoiceScore.rests(hands: .left, bars: 0..<1)
+check(silentLeftBar.count == 1 && silentLeftBar[0].wholeMeasure, "a silent hand gets one full-measure rest instead of a rest per other-hand note")
+check(PianoScore.innocence.rests(hands: .left, bars: 20..<21).isEmpty, "sustained accompaniment remains sounding through the whole descending-scale bar")
 print("PASS: \(checks) production core checks")
