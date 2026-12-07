@@ -210,6 +210,9 @@ final class TrainingModel: ObservableObject {
     @Published private(set) var studyReview = false
     @Published private(set) var noteWrong = false
     @Published private(set) var spokenResult: SpokenAnswerResult?
+    @Published private(set) var readingMetrics = NoteReadingMetrics()
+    private var readingClock = ReadingQuestionClock()
+    private var recordedFirstAttempt = false
     private var wrongThisNote = false
     private var quizTask: DispatchWorkItem?
     private var quizToken = UUID()
@@ -407,18 +410,19 @@ final class TrainingModel: ObservableObject {
     }
     func resetQuiz(stage: NoteStudyStage? = nil) {
         if let stage {
-            if !quizDone, answered > 0 { endQuiz() }
+            if !quizDone, readingMetrics.notes > 0 { endQuiz() }
             study.select(stage); saveStudy()
         }
-        stop(); spokenResult = nil; quizProgress.reset(); newStudyQuestion()
+        stop(); spokenResult = nil; readingMetrics = NoteReadingMetrics(); quizProgress.reset(); newStudyQuestion()
     }
     private func newStudyQuestion() {
         stop(); speech.clearMessage(); correct = false; revealed = false; noteWrong = false
-        wrongThisQuestion = false; wrongThisNote = false; gate.reset()
+        wrongThisQuestion = false; wrongThisNote = false; recordedFirstAttempt = false; gate.reset()
         let previous = StudyNote(midi: note, bass: lower)
         let question = study.question(previous: previous)
         studyNotes = question.notes; studyIndex = 0; studyReview = question.review
         note = studyNotes[0].midi; lower = studyNotes[0].bass
+        readingClock.begin(at: ProcessInfo.processInfo.systemUptime)
         feedback = studyReview ? "复习一个容易混淆的位置，再认一认。" : studyNotes.count > 1 ? "从左到右，一个音一个音读出或弹出，不要求速度。" : "先看谱号，再看线和间，答对自动下一题。"
     }
     private func nextStudyTarget() {
@@ -426,7 +430,8 @@ final class TrainingModel: ObservableObject {
         if studyIndex + 1 < studyNotes.count {
             stop(); studyIndex += 1
             note = studyNotes[studyIndex].midi; lower = studyNotes[studyIndex].bass
-            correct = false; revealed = false; noteWrong = false; wrongThisNote = false; gate.reset()
+            correct = false; revealed = false; noteWrong = false; wrongThisNote = false; recordedFirstAttempt = false; gate.reset()
+            readingClock.begin(at: ProcessInfo.processInfo.systemUptime)
             feedback = "继续读右边的下一个音。"
         } else {
             let advanced = study.advanceIfReady(); saveStudy(); newStudyQuestion()
@@ -436,8 +441,10 @@ final class TrainingModel: ObservableObject {
     func endQuiz() {
         guard !quizDone else { return }
         stop(); quizProgress.end()
-        let score = quizProgress.score
-        feedback = "本轮完成 \(answered) 题，首次答对 \(firstCorrect) 题。"
+        readingClock.pause(at: ProcessInfo.processInfo.systemUptime)
+        let score = readingMetrics.accuracy ?? 0
+        let average = String(format: "%.1f", readingMetrics.averageSeconds ?? 0)
+        feedback = "本轮完成 \(answered) 题、\(readingMetrics.completedNotes) 个音 · 首答正确率 \(score)% · 每音平均 \(average) 秒。"
         saveStudy(); save(TrainingRecord(title: "识谱 · " + study.stage.title, score: score, detail: feedback))
     }
     private func continueQuiz(mode: AnswerMode, advance: Bool, delay: Double? = nil) {
@@ -455,6 +462,7 @@ final class TrainingModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + (delay ?? (advance ? 0.8 : 0.7)), execute: task)
     }
     private func markStudyMistake() {
+        if !recordedFirstAttempt { readingMetrics.firstAttempt(correct: false); recordedFirstAttempt = true }
         wrongThisQuestion = true; noteWrong = true
         if !wrongThisNote { study.markMistake(studyNotes[studyIndex]); saveStudy() }
         wrongThisNote = true
@@ -472,6 +480,9 @@ final class TrainingModel: ObservableObject {
         if matches {
             let mode = answerMode
             correct = true; noteWrong = false
+            if !recordedFirstAttempt { readingMetrics.firstAttempt(correct: true); recordedFirstAttempt = true }
+            readingMetrics.complete(seconds: readingClock.elapsed(at: ProcessInfo.processInfo.systemUptime))
+            readingClock.pause(at: ProcessInfo.processInfo.systemUptime)
             study.record(studyNotes[studyIndex], firstAttempt: !wrongThisNote)
             if studyIndex + 1 == studyNotes.count {
                 quizProgress.record(firstAttemptCorrect: !wrongThisQuestion); study.finishQuestion()
@@ -494,7 +505,12 @@ final class TrainingModel: ObservableObject {
             if answerMode == .speech { continueQuiz(mode: .speech, advance: false, delay: 1.2) }
         }
     }
+    func pauseQuiz() {
+        readingClock.pause(at: ProcessInfo.processInfo.systemUptime)
+        stop(); feedback = "已暂停，用时也暂停；准备好再继续。"
+    }
     func listenPiano(waitForRelease: Bool = false) {
+        readingClock.resume(at: ProcessInfo.processInfo.systemUptime)
         stop(); answerMode = .piano; gate.reset(); waitForPianoRelease = waitForRelease; pianoQuietSince = nil; feedback = "一次弹一个音，注意音区；答对后继续弹下一题。"
         microphone.onFrame = { [weak self] frame in
             guard let self, !self.correct else { return }
@@ -510,11 +526,12 @@ final class TrainingModel: ObservableObject {
         microphone.start()
     }
     func speak() {
-        if speech.active { stop(); feedback = "语音已暂停，点击说音名可继续。"; return }
+        if speech.active { pauseQuiz(); return }
         startSpeaking()
     }
     private func startSpeaking() {
         guard !quizDone, !correct else { return }
+        readingClock.resume(at: ProcessInfo.processInfo.systemUptime)
         stop(); answerMode = .speech
         speech.answer = { [weak self] text in
             guard let self, self.answerMode == .speech, !self.quizDone else { return }

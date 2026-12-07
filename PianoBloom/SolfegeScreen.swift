@@ -60,7 +60,7 @@ private struct SolfegeContent: View {
                                 Spacer()
                                 Toggle("自动人声音区", isOn: $model.automaticVoiceRange).font(.caption).fixedSize()
                             }
-                            ProgressView(value: min(1, microphone.level * 25)).tint(Bloom.pink).accessibilityLabel("人声收音强度")
+                            ProgressView(value: min(1, microphone.level * 250)).tint(Bloom.pink).accessibilityLabel("人声收音强度")
                             Text(microphone.inputStatus + " · " + model.voiceRangeStatus).font(.caption2).foregroundStyle(Bloom.lilac)
                         }
                     }
@@ -74,14 +74,27 @@ private struct SolfegeContent: View {
                                 .font(.caption).foregroundStyle(Bloom.lilac)
                         }
                     }
+                    if model.activity == .sing {
+                        HStack {
+                            Button(model.diagnosing ? "结束录音" : "录10秒排查") {
+                                if model.diagnosing { model.stop() } else { model.recordDiagnostic() }
+                            }.buttonStyle(.bordered)
+                                .disabled(model.running || model.preparing || microphone.requesting || model.savingDiagnostic)
+                            if let file = model.latestDiagnostic {
+                                ShareLink(item: file) { Label("分享诊断录音", systemImage: "square.and.arrow.up") }
+                                    .disabled(model.diagnosing || model.savingDiagnostic)
+                            }
+                        }
+                        if !model.diagnosticMessage.isEmpty { Text(model.diagnosticMessage).font(.caption2).foregroundStyle(Bloom.lilac) }
+                    }
                     if microphone.state == .denied {
                         Button("打开系统设置，允许麦克风") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
                     }
                     if case let .failed(message) = microphone.state { Text(message).font(.caption).foregroundStyle(.orange) }
                     HStack {
-                        Button("听示范") { model.listen() }.buttonStyle(.bordered)
-                        Button { if model.preparing || model.running || microphone.requesting { model.stop() } else { model.startPractice() } } label: {
-                            Label(model.preparing || model.running || microphone.requesting ? "停止" : "开始唱谱", systemImage: model.running ? "stop.fill" : "mic.fill")
+                        Button("听示范") { model.listen() }.buttonStyle(.bordered).disabled(model.diagnosing || model.savingDiagnostic)
+                        Button { if model.preparing || model.running || model.diagnosing || microphone.requesting { model.stop() } else { model.startPractice() } } label: {
+                            Label(model.preparing || model.running || model.diagnosing || microphone.requesting ? "停止" : "开始唱谱", systemImage: model.running ? "stop.fill" : "mic.fill")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 38)
                         }.buttonStyle(.borderedProminent).clipShape(Capsule())
                     }

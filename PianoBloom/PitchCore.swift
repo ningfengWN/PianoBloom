@@ -10,14 +10,14 @@ struct PitchFrame {
 
 enum PitchDetector {
     /// YIN with DC removal. Work at <= 16 kHz, off the audio callback.
-    static func analyze(_ samples: [Float], sampleRate: Double, time: Double, voicingThreshold: Double = 0.16) -> PitchFrame {
+    static func analyze(_ samples: [Float], sampleRate: Double, time: Double, voicingThreshold: Double = 0.16, minimumRMS: Double = 0.001) -> PitchFrame {
         guard samples.count >= 1024, sampleRate >= 8000 else {
             return PitchFrame(frequency: nil, rms: 0, time: time)
         }
         let mean = samples.reduce(0.0) { $0 + Double($1) } / Double(samples.count)
         let x = samples.map { Double($0) - mean }
         let rms = sqrt(x.reduce(0) { $0 + $1 * $1 } / Double(x.count))
-        guard rms > 0.001 else { return PitchFrame(frequency: nil, rms: rms, time: time) }
+        guard rms > minimumRMS else { return PitchFrame(frequency: nil, rms: rms, time: time) }
         let count = x.count / 2
         let maxLag = min(count - 2, Int(sampleRate / 55))
         let minLag = max(2, Int(sampleRate / 1600))
@@ -212,5 +212,23 @@ final class VoicePCMBuffer {
         guard samples.count >= 1024, fresh >= 320 else { return nil }
         fresh = 0
         return Window(samples: Array(samples.suffix(1024)), sampleRate: rate, time: endTime)
+    }
+}
+
+
+/// Estimate room noise during the count-in, then freeze it so a sustained vowel is not learned as noise.
+struct VoiceInputLevel {
+    private var calibration: [Double] = []
+    private(set) var noiseFloor = 0.00002
+    var threshold: Double { max(0.00004, noiseFloor * 2.2) }
+    mutating func observe(_ rms: Double) {
+        guard rms.isFinite, rms >= 0, calibration.count < 12 else { return }
+        calibration.append(rms)
+        let sorted = calibration.sorted()
+        noiseFloor = max(0.00001, min(0.002, sorted[sorted.count / 5]))
+    }
+    func assessmentLevel(_ rms: Double) -> Double {
+        guard rms.isFinite, rms > threshold else { return 0 }
+        return min(1, 0.003 * rms / threshold)
     }
 }

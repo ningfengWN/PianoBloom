@@ -55,7 +55,7 @@ struct SingingAssessment {
     }
     mutating func accept(frequency: Double?, rms: Double, time: Double, onset: Double?) {
         guard time >= 0, rms >= 0.0015 else { return }
-        if let frequency, frequency.isFinite, (70...1400).contains(frequency),
+        if let frequency, frequency.isFinite, SingingPitchDomain.containsScoreFrequency(frequency),
            let index = notes.indices.first(where: { time >= notes[$0].start && time < notes[$0].start + notes[$0].duration }) {
             let note = notes[index]
             let phase = (time - note.start) / note.duration
@@ -197,7 +197,7 @@ struct SingingFollowAssessment {
     var finished: Bool { position >= notes.count }
     mutating func accept(frequency: Double?, rms: Double, time: Double, onset: Double?, canAdvance: Bool = true) {
         guard !finished, time >= 0 else { return }
-        guard rms >= 0.0015, let frequency, frequency.isFinite, (70...1400).contains(frequency) else {
+        guard rms >= 0.0015, let frequency, frequency.isFinite, SingingPitchDomain.containsScoreFrequency(frequency) else {
             recentPitches = []; status = rms < 0.0015 ? "声音较小" : "正在找稳定音高"; if rms < 0.0015 { quiet = true }; return
         }
         if needsAttack {
@@ -229,13 +229,12 @@ struct SingingVoiceRange {
     private var candidate: Int?
     private var frames = 0
     mutating func normalize(_ frequency: Double?, rms: Double, firstMidi: Int) -> Double? {
-        guard let frequency, frequency.isFinite, (70...1400).contains(frequency), rms >= 0.0015 else {
+        guard let frequency, frequency.isFinite, (55...1500).contains(frequency), rms >= 0.0015 else {
             candidate = nil; frames = 0; return nil
         }
         if let semitones { return frequency / pow(2, Double(semitones) / 12) }
         let pitch = Music.pitch(frequency, reference: Music.standardC)
         let shift = Int(((pitch - Double(firstMidi)) / 12).rounded()) * 12
-        guard abs(shift) <= 24 else { candidate = nil; frames = 0; return nil }
         let normalized = frequency / pow(2, Double(shift) / 12)
         guard abs(pitch - Double(firstMidi + shift)) <= 0.70 else {
             candidate = nil; frames = 0
@@ -245,5 +244,14 @@ struct SingingVoiceRange {
         guard frames >= 3 else { return normalized }
         semitones = shift
         return normalized
+    }
+}
+
+
+/// Input detector frequencies and octave-normalized score frequencies are different domains.
+/// A valid vocal C4 may represent written C7; it must not be rejected as an inaudible human C7.
+enum SingingPitchDomain {
+    static func containsScoreFrequency(_ frequency: Double) -> Bool {
+        frequency.isFinite && frequency > 0 && (0...127).contains(Music.pitch(frequency, reference: Music.standardC))
     }
 }

@@ -271,6 +271,18 @@ private struct NoteTrainingScreen: View {
                     Text("熟悉的位置 \(model.study.mastered)/\(model.study.stage.pool.count) · 熟练后自动进阶，也可自行选阶段")
                         .font(.caption).foregroundStyle(Bloom.lilac)
                 }
+                VStack(spacing: 8) {
+                    HStack {
+                        metric("首答正确率", model.readingMetrics.accuracy.map { "\($0)%" } ?? "—")
+                        Spacer()
+                        metric("已答音符", "\(model.readingMetrics.notes) 个")
+                        Spacer()
+                        metric("每音平均用时", model.readingMetrics.averageSeconds.map { String(format: "%.1f 秒", $0) } ?? "—")
+                    }
+                    Text(model.readingMetrics.award).font(.headline).foregroundStyle(Bloom.pink)
+                    Text(model.readingMetrics.accuracyComment + " " + model.readingMetrics.paceComment).font(.caption).foregroundStyle(Bloom.ink)
+                    Text("提示后答对不算首答正确；用时含作答响应，仅作练习参考，不影响进阶。").font(.caption2).foregroundStyle(.secondary)
+                }.padding(14).background(.white, in: RoundedRectangle(cornerRadius: 20))
                 Text(model.quizDone ? "完成啦！🌸" : "第 \(model.question) 题 · 已完成 \(model.answered) 题").font(.title2.bold()).foregroundStyle(Bloom.pink)
                 if !model.quizDone {
                     NoteFlashCard(note: model.note, lower: model.lower, correct: model.correct, notes: model.studyNotes.map(\.midi), activeIndex: model.studyIndex, wrong: model.noteWrong)
@@ -281,7 +293,7 @@ private struct NoteTrainingScreen: View {
                     Text("弹琴需弹对音区；说音名一次说一个。短乐句逐音回答，不考速度。").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button(microphone.listening || microphone.requesting ? "停止听琴" : "弹琴回答") {
-                            if microphone.listening || microphone.requesting { model.stop() } else { model.listenPiano() }
+                            if microphone.listening || microphone.requesting { model.pauseQuiz() } else { model.listenPiano() }
                         }.buttonStyle(.borderedProminent).disabled(model.correct)
                         Button(speech.active ? "暂停说音名" : "说音名（连续）") { model.speak() }.buttonStyle(.bordered).disabled(model.correct)
                     }.controlSize(.large)
@@ -320,6 +332,13 @@ private struct NoteTrainingScreen: View {
             .onChange(of: scenePhase) { if $0 == .background { model.endQuiz() } }
             .onDisappear { if !model.quizDone { model.endQuiz() } else { model.stop() } }
     }
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value).font(.title3.bold()).foregroundStyle(Bloom.pink)
+            Text(title).font(.caption2).foregroundStyle(Bloom.lilac)
+        }
+    }
+
 }
 private struct MicrophoneStatus: View {
     @ObservedObject var microphone: Microphone

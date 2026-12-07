@@ -638,4 +638,46 @@ check(pendingRangeFollow.position == 0, "unstable octave estimates cannot advanc
 pendingRangeFollow.accept(frequency: Music.frequency(60), rms: 0.1, time: 0.2, onset: nil, canAdvance: true)
 check(pendingRangeFollow.finished, "range confirmation reuses already stable pitch rather than requiring a second waiting window")
 
+// Detected human frequencies must not be filtered again as if normalized score pitches were voices.
+for pair in [(heard: 38, written: 74), (heard: 36, written: 60), (heard: 60, written: 96)] {
+    var range = SingingVoiceRange()
+    var follow = SingingFollowAssessment(notes: [SingingNote(sourceIndex: 0, midi: pair.written, start: 0, duration: 1)])
+    for i in 0..<5 {
+        let frequency = range.normalize(Music.frequency(pair.heard), rms: 0.02, firstMidi: pair.written)
+        follow.accept(frequency: frequency, rms: 0.02, time: Double(i) * 0.04, onset: nil, canAdvance: range.semitones != nil)
+    }
+    check(follow.finished, "D2 to written D5, low C2 and high written C7 all use the same global octave mapping")
+}
+var wrongLowRange = SingingVoiceRange()
+var wrongLowFollow = SingingFollowAssessment(notes: [SingingNote(sourceIndex: 0, midi: 72, start: 0, duration: 1)])
+for i in 0..<6 {
+    let frequency = wrongLowRange.normalize(Music.frequency(38), rms: 0.02, firstMidi: 72)
+    wrongLowFollow.accept(frequency: frequency, rms: 0.02, time: Double(i) * 0.04, onset: nil, canAdvance: wrongLowRange.semitones != nil)
+}
+check(wrongLowFollow.position == 0 && wrongLowFollow.results[0]?.grade == .wrong, "hearing D2 does not pass written C: octave tolerance never changes the note class")
+var voiceLevel = VoiceInputLevel()
+for _ in 0..<12 { voiceLevel.observe(0.00001) }
+let frozenVoiceThreshold = voiceLevel.threshold
+for _ in 0..<30 { voiceLevel.observe(0.01) }
+check(voiceLevel.threshold == frozenVoiceThreshold, "normal singing is not absorbed into the calibrated room noise")
+let quietVowel = (0..<1024).map { Float(sin(2 * Double.pi * Music.standardC * Double($0) / 8000) * 0.0003) }
+let quietFrame = PitchDetector.analyze(quietVowel, sampleRate: 8000, time: 1, voicingThreshold: 0.22, minimumRMS: voiceLevel.threshold)
+check(quietFrame.frequency != nil && voiceLevel.assessmentLevel(quietFrame.rms) > 0.0015, "periodic quiet voice can reach the assessor without shouting above the former fixed RMS gate")
+check(voiceLevel.assessmentLevel(0.000001) == 0, "below-noise input still cannot count as a sung note")
+var readingClock = ReadingQuestionClock()
+readingClock.begin(at: 10); readingClock.pause(at: 12); readingClock.resume(at: 100)
+check(abs(readingClock.elapsed(at: 103) - 5) < 0.001, "reading time excludes intentional pauses")
+readingClock.begin(at: 200)
+check(readingClock.elapsed(at: 201) == 1, "each new displayed note starts its own clock")
+var readingStats = NoteReadingMetrics()
+check(readingStats.accuracy == nil && readingStats.averageSeconds == nil, "empty practice does not show a false perfect score")
+readingStats.firstAttempt(correct: true); readingStats.complete(seconds: 4)
+readingStats.firstAttempt(correct: false)
+check(readingStats.accuracy == 50 && readingStats.averageSeconds == 4, "unresolved wrong answers already count in first-attempt accuracy")
+readingStats.complete(seconds: 6)
+check(readingStats.accuracy == 50 && readingStats.averageSeconds == 5, "correcting an error cannot inflate independent accuracy")
+var slowAccurate = NoteReadingMetrics()
+for _ in 0..<6 { slowAccurate.firstAttempt(correct: true); slowAccurate.complete(seconds: 10) }
+check(slowAccurate.award.contains("细心") && slowAccurate.accuracy == 100, "accurate careful readers receive positive feedback without a speed penalty")
+
 print("PASS: \(checks) production core checks")

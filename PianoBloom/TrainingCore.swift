@@ -312,3 +312,45 @@ struct SpokenAnswerResult {
         return "识别为 " + SpokenNote.names[noteIndex] + (correct == true ? " · 答对啦 🌸" : " · 还没答对，再试一次")
     }
 }
+
+
+struct ReadingQuestionClock {
+    private var started: Double?
+    private var accumulated = 0.0
+    mutating func begin(at time: Double) { accumulated = 0; started = time }
+    mutating func pause(at time: Double) {
+        if let started { accumulated += max(0, time - started) }
+        started = nil
+    }
+    mutating func resume(at time: Double) { if started == nil { started = time } }
+    func elapsed(at time: Double) -> Double { accumulated + (started.map { max(0, time - $0) } ?? 0) }
+}
+
+struct NoteReadingMetrics {
+    private(set) var notes = 0
+    private(set) var firstCorrect = 0
+    private(set) var seconds = 0.0
+    private(set) var completedNotes = 0
+    var accuracy: Int? { notes == 0 ? nil : Int((Double(firstCorrect) / Double(notes) * 100).rounded()) }
+    var averageSeconds: Double? { completedNotes == 0 ? nil : seconds / Double(completedNotes) }
+    mutating func firstAttempt(correct: Bool) { notes += 1; if correct { firstCorrect += 1 } }
+    mutating func complete(seconds: Double) {
+        completedNotes += 1
+        self.seconds += seconds.isFinite ? max(0, seconds) : 0
+    }
+    var award: String {
+        guard notes >= 6 else { return "🌱 小芽正在积累" }
+        if (accuracy ?? 0) >= 90 { return (averageSeconds ?? 100) <= 5 ? "🌟 稳准小明星" : "🌷 细心识谱星" }
+        return (accuracy ?? 0) >= 70 ? "🎹 成长小琴童" : "🐰 勇敢练习星"
+    }
+    var accuracyComment: String {
+        guard notes > 0 else { return "先认准，再慢慢变熟练。" }
+        if (accuracy ?? 0) >= 90 { return "认得很稳，保持这份细心！" }
+        return "看看线和间，易错的位置会再陪你练。"
+    }
+    var paceComment: String {
+        guard notes >= 6, (accuracy ?? 0) >= 85 else { return "先把音认准，不着急比速度。" }
+        let average = averageSeconds ?? 0
+        return average <= 3 ? "读谱很流畅！" : average <= 6 ? "从容读谱，做得很好。" : "慢慢认清也很好，熟悉后会更顺手。"
+    }
+}

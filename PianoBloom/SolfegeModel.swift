@@ -148,6 +148,16 @@ final class SolfegeModel: ObservableObject {
     @Published private(set) var elapsed = 0.0
     @Published private(set) var assessment: SingingAssessment
     @Published private(set) var feedback = "先听 App 唱一遍，再试着自己唱。"
+    @Published private(set) var diagnosing = false
+    @Published private(set) var savingDiagnostic = false
+    @Published private(set) var latestDiagnostic: URL?
+    @Published private(set) var diagnosticMessage = ""
+    private var diagnosticRecorder: RhythmAudioRecorder?
+    private var diagnosticDeadline: DispatchWorkItem?
+    private static var diagnosticFolder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("SingingDiagnostic", isDirectory: true)
+    }
+    private static var diagnosticURL: URL { diagnosticFolder.appendingPathComponent("latest-rhythm.m4a") }
     private let bank = SolfegeVoiceBank()
     private let countSound = CountInSound()
     private let renderQueue = DispatchQueue(label: "com.pianobloom.solfege.render", qos: .userInitiated)
@@ -177,16 +187,25 @@ final class SolfegeModel: ObservableObject {
     }
     init(score: PianoScore, bpm: Double, countdownSound: Bool) {
         self.score = score; self.bpm = bpm; self.countdownSound = countdownSound
+        if FileManager.default.fileExists(atPath: Self.diagnosticURL.path) { latestDiagnostic = Self.diagnosticURL }
         let initialAssessment = SingingAssessment(score: score, hand: .right, bpm: bpm, octave: 0)
         assessment = initialAssessment
         following = SingingFollowAssessment(notes: initialAssessment.notes)
         microphone.recognitionEngine = .basic // Human voice uses single-pitch YIN, never the piano model.
         microphone.polyphonic = false
         microphone.humanVoice = true
-        microphone.onReady = { [weak self] in self?.startSingingClock() }
+        microphone.onReady = { [weak self] in
+            guard let self else { return }
+            if self.diagnosing { self.startDiagnosticClock() } else { self.startSingingClock() }
+        }
         microphone.onFrame = { [weak self] frame in self?.receive(frame) }
         microphone.onStop = { [weak self] in
-            guard let self, self.running, self.activity == .sing else { return }
+            guard let self else { return }
+            if self.diagnosing {
+                if self.microphone.state == .denied { self.diagnosticMessage = "需要允许麦克风权限后才能录音。"; return }
+                self.stop(); return
+            }
+            guard self.running, self.activity == .sing else { return }
             self.stop(); self.feedback = "聆听已暂停。"
         }
     }
@@ -206,6 +225,23 @@ final class SolfegeModel: ObservableObject {
         else { microphone.start() }
     }
     func stop() {
+        diagnosing = false; diagnosticDeadline?.cancel(); diagnosticDeadline = nil
+        microphone.onAudioSamples = nil
+        if let recorder = diagnosticRecorder {
+            diagnosticRecorder = nil; savingDiagnostic = true
+            recorder.finish(keep: true) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.savingDiagnostic = false
+                    switch result {
+                    case .success(let url):
+                        if let url { self.latestDiagnostic = url; self.diagnosticMessage = "录音已保存，可分享用于排查；不会自动上传。" }
+                        else { self.diagnosticMessage = "没有录到新声音，旧录音保留。" }
+                    case .failure(let error): self.diagnosticMessage = "录音未保存：" + error.localizedDescription
+                    }
+                }
+            }
+        }
         preparationJob?.cancel(); preparationJob = nil
         generation = UUID(); running = false; preparing = false
         timer?.invalidate(); timer = nil
@@ -215,6 +251,23 @@ final class SolfegeModel: ObservableObject {
             playbackSessionToken = nil
             if AudioSessionOwnership.shared.release(token) { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         }
+    }
+    func recordDiagnostic() {
+        guard !savingDiagnostic else { return }
+        stop(); activity = .sing
+        do {
+            let recorder = try RhythmAudioRecorder(folder: Self.diagnosticFolder)
+            diagnosticRecorder = recorder; diagnosing = true
+            diagnosticMessage = "请先安静一秒，再用自然音量唱彩虹音阶前几个音。"
+            microphone.onAudioSamples = { samples, rate, time in recorder.append(samples, sampleRate: rate, startTime: time) }
+            microphone.start()
+        } catch { diagnosticMessage = error.localizedDescription }
+    }
+    private func startDiagnosticClock() {
+        diagnosticRecorder?.begin(at: ProcessInfo.processInfo.systemUptime)
+        let work = DispatchWorkItem { [weak self] in self?.stop() }
+        diagnosticDeadline = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
     }
     private func prepareSong() {
         do {
@@ -332,7 +385,7 @@ final class SolfegeModel: ObservableObject {
         }
     }
     private func receive(_ frame: PitchFrame) {
-        guard running, activity == .sing, let epoch else { return }
+        guard (running || diagnosing), activity == .sing else { return }
         // Show raw capture and detected pitch separately: silence and a mismatched note are different states.
         if frame.time - lastVoiceDisplay >= 0.1 {
             lastVoiceDisplay = frame.time
@@ -340,6 +393,7 @@ final class SolfegeModel: ObservableObject {
                 heardVoice = "听到 \(Music.name(Int(Music.pitch(f, reference: Music.standardC).rounded()))) · \(Int(f)) Hz"
             } else { heardVoice = frame.rms >= 0.0015 ? "收到声音，音高还不稳定" : "声音较小，请靠近麦克风唱" }
         }
+        guard !diagnosing, let epoch else { return }
         // Pitch describes the middle of the YIN window; onset describes the attack.
         let time = frame.time - epoch - 0.064
         guard time >= 0 else { return }

@@ -88,6 +88,7 @@ final class Microphone: ObservableObject {
             modelClient = client
             let analyzer = StreamAnalyzer(rate: format.sampleRate, polyphonic: polyphonic, reference: reference)
             let voiceBuffer = humanVoice && !usesModel ? VoicePCMBuffer(sampleRate: format.sampleRate) : nil
+            var voiceInputLevel = VoiceInputLevel()
             var voiceEnvelope = 0.0
             var voiceOnset: Double?
             let capacity = DispatchSemaphore(value: 2)
@@ -135,7 +136,11 @@ final class Microphone: ObservableObject {
                     let frame: PitchFrame
                     if let voiceBuffer {
                         guard let window = voiceBuffer.takeLatest() else { return }
-                        var voice = PitchDetector.analyze(window.samples, sampleRate: window.sampleRate, time: window.time, voicingThreshold: 0.22)
+                        let mean = window.samples.reduce(0.0) { $0 + Double($1) } / Double(window.samples.count)
+                        let rawRMS = sqrt(window.samples.reduce(0.0) { $0 + pow(Double($1) - mean, 2) } / Double(window.samples.count))
+                        voiceInputLevel.observe(rawRMS)
+                        var voice = PitchDetector.analyze(window.samples, sampleRate: window.sampleRate, time: window.time, voicingThreshold: 0.22, minimumRMS: voiceInputLevel.threshold)
+                        voice.rms = voiceInputLevel.assessmentLevel(rawRMS)
                         let tail = window.samples.suffix(320)
                         let level = sqrt(tail.reduce(0.0) { $0 + Double($1 * $1) } / Double(tail.count))
                         if level > max(0.002, voiceEnvelope * 1.7) { voiceOnset = window.time - Double(tail.count) / window.sampleRate }
