@@ -44,6 +44,16 @@ struct GardenHome: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         welcome
+                        NavigationLink { TrainingHome() } label: {
+                            HStack(spacing: 16) {
+                                Image(systemName: "hand.tap.fill").font(.title)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("小兔训练营").font(.title3.bold())
+                                    Text("节拍训练 · 打拍或弹琴　识谱训练 · 说出或弹出").font(.caption)
+                                }
+                                Spacer(); Image(systemName: "chevron.right")
+                            }.foregroundStyle(Bloom.pink).padding(20).background(.white, in: RoundedRectangle(cornerRadius: 24))
+                        }.simultaneousGesture(TapGesture().onEnded { model.pause() })
                         if geometry.size.width > 750 {
                             HStack(alignment: .top, spacing: 24) {
                                 setup.frame(width: 310)

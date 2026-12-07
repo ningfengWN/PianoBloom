@@ -1,0 +1,65 @@
+import Foundation
+
+struct RhythmLesson: Identifiable {
+    let id: String
+    let title: String
+    let beats: [Double]
+    let length: Double
+    static let all = [
+        RhythmLesson(id: "quarter", title: "小兔走路 · 四分音符", beats: [0,1,2,3,4,5,6,7], length: 8),
+        RhythmLesson(id: "half", title: "大象慢走 · 二分音符", beats: [0,2,4,6], length: 8),
+        RhythmLesson(id: "eighth", title: "小马跑跑 · 八分音符", beats: (0..<16).map { Double($0) / 2 }, length: 8),
+        RhythmLesson(id: "rest", title: "拍一拍，歇一歇 · 休止", beats: [0,2,3,4,6], length: 8),
+        RhythmLesson(id: "mixed", title: "跳跳糖 · 四分与八分", beats: [0,1,1.5,2,3,4,4.5,5,6,7,7.5], length: 8),
+        RhythmLesson(id: "dotted", title: "摇摇船 · 附点节奏", beats: [0,1.5,2,3.5,4,5.5,6,7.5], length: 8)
+    ]
+}
+struct RhythmAttempt {
+    let lesson: RhythmLesson
+    let bpm: Double
+    var errors: [Int: Double] = [:]
+    var extras = 0
+    private var lastHit = -Double.infinity
+    var secondsPerBeat: Double { 60 / min(120, max(40, bpm)) }
+    var tolerance: Double { min(0.14, secondsPerBeat * 0.20) }
+    mutating func hit(at elapsed: Double) -> Double? {
+        guard elapsed >= -tolerance, elapsed < lesson.length * secondsPerBeat, elapsed - lastHit >= 0.08 else { return nil }
+        lastHit = elapsed
+        let candidates = lesson.beats.indices.filter { errors[$0] == nil }
+        guard let index = candidates.min(by: { abs(lesson.beats[$0] * secondsPerBeat - elapsed) < abs(lesson.beats[$1] * secondsPerBeat - elapsed) }), abs(lesson.beats[index] * secondsPerBeat - elapsed) <= secondsPerBeat * 0.42 else { extras += 1; return nil }
+        let error = elapsed - lesson.beats[index] * secondsPerBeat
+        errors[index] = error
+        return error
+    }
+    var misses: Int { lesson.beats.count - errors.count }
+    var early: Int { errors.values.filter { $0 < -tolerance }.count }
+    var late: Int { errors.values.filter { $0 > tolerance }.count }
+    var score: Int {
+        let sum = errors.values.reduce(0.0) { $0 + max(0, 1 - abs($1) / (secondsPerBeat * 0.42)) }
+        return Int((100 * sum / Double(max(1, lesson.beats.count + extras))).rounded())
+    }
+}
+enum NoteClef: String, CaseIterable {
+    case treble = "高音谱号", bass = "低音谱号", mixed = "高低音混合"
+    var pool: [Int] {
+        let range = self == .treble ? 60...84 : self == .bass ? 36...60 : 36...84
+        return range.filter { [0,2,4,5,7,9,11].contains($0 % 12) }
+    }
+}
+enum SpokenNote {
+    static let names = ["Do", "Re", "Mi", "Fa", "Sol", "La", "Si"]
+    static func index(for midi: Int) -> Int? { [0,2,4,5,7,9,11].firstIndex(of: midi % 12) }
+    /// Accept one explicit note only; ambiguous multi-note utterances are never graded.
+    static func parse(_ text: String) -> Int? {
+        let aliases = [["do","哆","多","都"], ["re","来","莱","瑞"], ["mi","咪","米"], ["fa","发","法"], ["sol","so","索","嗦","唆"], ["la","拉","啦"], ["si","ti","西","希","稀"]]
+        let cleaned = text.lowercased().filter { $0.isLetter }
+        return aliases.firstIndex { $0.contains(cleaned) }
+    }
+}
+struct TrainingRecord: Codable, Identifiable {
+    var id = UUID()
+    var date = Date()
+    let title: String
+    let score: Int
+    let detail: String
+}

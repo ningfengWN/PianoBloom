@@ -475,4 +475,17 @@ check(onsetGate.process(onsetFrame(60, 0.60, 0.5), reference: Music.standardC, t
 check(PianoScore.innocence.length == 48, "default Innocence takes the second ending in 16 played bars")
 check(PianoScore.innocence.events.reduce(0) { $0 + $1.right.count + $1.left.count } == 207, "single pass includes all notes except the skipped first ending")
 check(PianoScore.innocence.events.filter { Int($0.beat / 3) == 8 }.map(\.right) == PianoScore.innocenceRepeated.events.filter { Int($0.beat / 3) == 16 }.map(\.right), "written bar ten follows the ending instead of restarting the first section")
+var rhythmTest = RhythmAttempt(lesson: RhythmLesson.all[0], bpm: 60)
+for t in 0..<8 { _ = rhythmTest.hit(at: Double(t)) }
+check(rhythmTest.score == 100 && rhythmTest.misses == 0, "standard quarter-note taps score 100")
+var restTest = RhythmAttempt(lesson: RhythmLesson.all[3], bpm: 60)
+_ = restTest.hit(at: 1)
+check(restTest.extras == 1 && restTest.errors.isEmpty, "a tap in a rest is not assigned to another beat")
+_ = restTest.hit(at: 2.20)
+check(restTest.late == 1 && restTest.score < 100, "late tap is retained as a timing error")
+let oldExtras = restTest.extras
+_ = restTest.hit(at: 2.22)
+check(restTest.extras == oldExtras, "contact bounce is not counted as a second tap")
+check(SpokenNote.parse("咪") == 2 && SpokenNote.parse("Re") == 1 && SpokenNote.parse("Do Re") == nil, "one spoken note is accepted and ambiguous sequences rejected")
+check(NoteClef.treble.pool.allSatisfy { $0 >= 60 && SpokenNote.index(for: $0) != nil }, "basic reading questions contain only natural notes in the selected register")
 print("PASS: \(checks) production core checks")

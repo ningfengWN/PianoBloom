@@ -13,15 +13,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.1.1</string>
+	<string>3.2</string>
 	<key>CFBundleVersion</key>
-	<string>23</string>
+	<string>24</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>在识谱训练中识别孩子说出的音名，用于判断回答。本机语音识别不可用时可改用弹琴或点选回答。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>拍摄纸质钢琴谱，核对并录入你的练习曲谱。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>使用麦克风识别钢琴音高，判断练习音符。基础识音在设备处理；选择 Onsets &amp; Velocities 时声音发送到你设置的 Mac，不保存录音。</string>
+	<string>使用麦克风识别钢琴音高、训练节拍及识谱时说出的音名。基础识音在设备处理；选择 Onsets &amp; Velocities 时声音发送到你设置的 Mac，不保存录音。</string>
 	<key>NSLocalNetworkUsageDescription</key>
     <string>连接同一 Wi-Fi 下由你启动的 Mac 钢琴模型服务，发送麦克风声音并接收音符结果。</string>
     <key>NSAppTransportSecurity</key>
