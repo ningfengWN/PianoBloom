@@ -189,8 +189,7 @@ struct SingingFollowAssessment {
     init(notes: [SingingNote]) { self.notes = notes }
     private(set) var position = 0
     private(set) var results: [Int: SingingResult] = [:]
-    private var candidate: Int?
-    private var stable = 0
+    private var recentPitches: [Double] = []
     private var lastAcceptedTime = -Double.infinity
     private var needsAttack = false
     private var quiet = true
@@ -198,7 +197,7 @@ struct SingingFollowAssessment {
     mutating func accept(frequency: Double?, rms: Double, time: Double, onset: Double?) {
         guard !finished, time >= 0 else { return }
         guard rms >= 0.003, let frequency, frequency.isFinite, (70...1400).contains(frequency) else {
-            candidate = nil; stable = 0; if rms < 0.003 { quiet = true }; return
+            recentPitches = []; if rms < 0.003 { quiet = true }; return
         }
         if needsAttack {
             guard quiet || (onset.map { $0 > lastAcceptedTime + 0.12 } ?? false) else { return }
@@ -206,14 +205,42 @@ struct SingingFollowAssessment {
         }
         guard time - lastAcceptedTime >= 0.15 else { return }
         let pitch = Music.pitch(frequency, reference: Music.standardC)
-        let midi = Int(pitch.rounded())
-        if candidate == midi { stable += 1 } else { candidate = midi; stable = 1 }
-        guard stable >= 5 else { return }
-        let cents = (pitch - Double(notes[position].midi)) * 100
+        if let last = recentPitches.last, abs(pitch - last) > 1.2 { recentPitches = [] }
+        recentPitches.append(pitch); recentPitches = Array(recentPitches.suffix(7))
+        guard recentPitches.count >= 5 else { return }
+        let ordered = recentPitches.sorted()
+        guard ordered.last! - ordered.first! <= 1.2 else { return }
+        let cents = (ordered[ordered.count / 2] - Double(notes[position].midi)) * 100
         results[position] = SingingResult(cents: cents, timingError: nil)
         guard abs(cents) <= 70 else { return }
         let previous = notes[position].midi
-        position += 1; lastAcceptedTime = time; candidate = nil; stable = 0; quiet = false
+        position += 1; lastAcceptedTime = time; recentPitches = []; quiet = false
         needsAttack = !finished && notes[position].midi == previous
+    }
+}
+
+
+/// Lock one global octave from a stable first sung note; never fit individual notes to the answer.
+struct SingingVoiceRange {
+    private(set) var semitones: Int?
+    private var candidate: Int?
+    private var frames = 0
+    mutating func normalize(_ frequency: Double?, rms: Double, firstMidi: Int) -> Double? {
+        guard let frequency, frequency.isFinite, (70...1400).contains(frequency), rms >= 0.003 else {
+            candidate = nil; frames = 0; return nil
+        }
+        if let semitones { return frequency / pow(2, Double(semitones) / 12) }
+        let pitch = Music.pitch(frequency, reference: Music.standardC)
+        let shift = Int(((pitch - Double(firstMidi)) / 12).rounded()) * 12
+        guard abs(shift) <= 24 else { candidate = nil; frames = 0; return nil }
+        let normalized = frequency / pow(2, Double(shift) / 12)
+        guard abs(pitch - Double(firstMidi + shift)) <= 0.70 else {
+            candidate = nil; frames = 0
+            return normalized // Wrong pitch classes still produce explicit feedback, never a range lock.
+        }
+        if candidate == shift { frames += 1 } else { candidate = shift; frames = 1 }
+        guard frames >= 5 else { return nil }
+        semitones = shift
+        return normalized
     }
 }

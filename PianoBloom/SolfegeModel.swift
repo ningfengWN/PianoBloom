@@ -131,6 +131,15 @@ final class SolfegeModel: ObservableObject {
     @Published private(set) var following: SingingFollowAssessment
     @Published var hand: PracticeHands = .right
     @Published var octave = 0
+    @Published var automaticVoiceRange = true
+    @Published private(set) var heardVoice = "等待人声"
+    private var voiceRange = SingingVoiceRange()
+    private var lastVoiceDisplay = -Double.infinity
+    var voiceRangeStatus: String {
+        guard automaticVoiceRange else { return "按所选音区判断" }
+        guard let shift = voiceRange.semitones else { return "先唱稳第一个音，自动确定人声音区" }
+        return shift == 0 ? "人声音区：原谱" : "人声音区：\(shift > 0 ? "高" : "低")\(abs(shift) / 12)个八度"
+    }
     @Published private(set) var preparing = false
     @Published private(set) var preparationProgress = 0.0
     @Published private(set) var preparationFailed = false
@@ -183,7 +192,8 @@ final class SolfegeModel: ObservableObject {
     deinit { timer?.invalidate(); preparationJob?.cancel() }
     func configure() {
         stop()
-        assessment = SingingAssessment(score: score, hand: hand, bpm: bpm, octave: octave)
+        voiceRange = SingingVoiceRange(); heardVoice = "等待人声"; lastVoiceDisplay = -Double.infinity
+        assessment = SingingAssessment(score: score, hand: hand, bpm: bpm, octave: automaticVoiceRange && activity == .sing ? 0 : octave)
         following = SingingFollowAssessment(notes: assessment.notes)
         completed = false; elapsed = 0
     }
@@ -322,16 +332,25 @@ final class SolfegeModel: ObservableObject {
     }
     private func receive(_ frame: PitchFrame) {
         guard running, activity == .sing, let epoch else { return }
+        // Show raw capture and detected pitch separately: silence and a mismatched note are different states.
+        if frame.time - lastVoiceDisplay >= 0.1 {
+            lastVoiceDisplay = frame.time
+            if let f = frame.frequency, f.isFinite, f > 0, frame.rms >= 0.003 {
+                heardVoice = "听到 \(Music.name(Int(Music.pitch(f, reference: Music.standardC).rounded()))) · \(Int(f)) Hz"
+            } else { heardVoice = frame.rms >= 0.003 ? "收到声音，音高还不稳定" : "声音较小，请靠近麦克风唱" }
+        }
         // Pitch describes the middle of the YIN window; onset describes the attack.
         let time = frame.time - epoch - 0.064
+        guard time >= 0 else { return }
+        let frequency = automaticVoiceRange && !notes.isEmpty ? voiceRange.normalize(frame.frequency, rms: frame.rms, firstMidi: notes[0].midi) : frame.frequency
         if mode == .follow {
             let previous = following.position
-            following.accept(frequency: frame.frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch })
+            following.accept(frequency: frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch })
             if following.finished { stop(); completed = true; feedback = "唱完啦！" }
             else if following.position > previous { feedback = "对啦，继续下一个音。" }
             else if following.results[following.position]?.grade == .wrong { feedback = "这个音还没唱准，试着调整音高。" }
         } else {
-            assessment.accept(frequency: frame.frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch })
+            assessment.accept(frequency: frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch })
             if elapsed >= 0 { feedback = "保持连贯，结束后一起看音高和节奏。" }
         }
     }

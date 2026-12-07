@@ -50,11 +50,31 @@ enum NoteClef: String, CaseIterable {
 enum SpokenNote {
     static let names = ["Do", "Re", "Mi", "Fa", "Sol", "La", "Si"]
     static func index(for midi: Int) -> Int? { [0,2,4,5,7,9,11].firstIndex(of: midi % 12) }
-    /// Accept one explicit note only; ambiguous multi-note utterances are never graded.
+    // Recognition returns ordinary Chinese homophones, not musical symbols.
+    static let aliases = [
+        ["do","doe","哆","多","都","朵","躲","豆","兜"],
+        ["re","ray","来","莱","瑞","蕊","锐","睿","雷"],
+        ["mi","me","咪","米","蜜","迷","密","眯"],
+        ["fa","发","法","罚","乏","伐"],
+        ["sol","so","索","嗦","唆","梭","搜","嗖","锁","所","缩"],
+        ["la","拉","啦","蜡","腊","辣"],
+        ["si","ti","西","希","稀","溪","吸","锡","丝","斯","思","司","嘶"]
+    ]
+    static var recognitionHints: [String] { names + aliases.flatMap { $0 } }
+    /// No target-dependent guessing: require one standalone note, optionally in an explicit answer phrase.
     static func parse(_ text: String) -> Int? {
-        let aliases = [["do","哆","多","都"], ["re","来","莱","瑞"], ["mi","咪","米"], ["fa","发","法"], ["sol","so","索","嗦","唆"], ["la","拉","啦"], ["si","ti","西","希","稀"]]
-        let cleaned = text.lowercased().filter { $0.isLetter }
-        return aliases.firstIndex { $0.contains(cleaned) }
+        var cleaned = text.lowercased().filter { $0.isLetter }
+        if let exact = aliases.firstIndex(where: { $0.contains(cleaned) }) { return exact }
+        let prefixes = ["我说的是", "这个音是", "音符是", "唱名是", "音名是", "答案是", "这个是", "这是", "音名", "答案", "是"]
+        if let prefix = prefixes.first(where: { cleaned.hasPrefix($0) }) { cleaned.removeFirst(prefix.count) }
+        let suffixes = ["这个音", "的音", "音", "呀", "啊", "呢"]
+        if let suffix = suffixes.first(where: { cleaned.hasSuffix($0) }) { cleaned.removeLast(suffix.count) }
+        if let exact = aliases.firstIndex(where: { $0.contains(cleaned) }) { return exact }
+        // The recognizer may repeat a held syllable, e.g. 咪咪. Distinct notes remain ambiguous.
+        for (index, forms) in aliases.enumerated() {
+            if forms.contains(where: { cleaned == $0 + $0 || cleaned == $0 + $0 + $0 }) { return index }
+        }
+        return nil
     }
 }
 struct TrainingRecord: Codable, Identifiable {

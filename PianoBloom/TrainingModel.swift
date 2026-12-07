@@ -43,7 +43,7 @@ final class NoteSpeech: ObservableObject {
             try session.setActive(true); lease = AudioSessionOwnership.shared.claim(capturing: true)
             let e = AVAudioEngine(), req = SFSpeechAudioBufferRecognitionRequest()
             req.requiresOnDeviceRecognition = true; req.shouldReportPartialResults = true
-            req.contextualStrings = ["哆", "来", "咪", "发", "嗦", "拉", "西", "Do", "Re", "Mi", "Fa", "Sol", "La", "Si"]
+            req.contextualStrings = SpokenNote.recognitionHints
             text = ""
             let input = e.inputNode, format = e.inputNode.outputFormat(forBus: 0)
             guard format.channelCount > 0, format.sampleRate > 0 else { throw NSError(domain: "NoteSpeech", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风输入。"]) }

@@ -34,7 +34,7 @@ private struct SolfegeContent: View {
                             Text("原谱音区").tag(0)
                             Text("高八度").tag(1)
                             Text("高两八度").tag(2)
-                        }.pickerStyle(.menu)
+                        }.pickerStyle(.menu).disabled(model.activity == .sing && model.automaticVoiceRange)
                         Spacer(minLength: 0)
                         Text("\(Int(model.bpm)) BPM").font(.caption.monospacedDigit())
                     }
@@ -53,6 +53,17 @@ private struct SolfegeContent: View {
                         }
                         if let count = model.countIn { Text("\(count)").font(.largeTitle.bold()).foregroundStyle(Bloom.pink) }
                     }.padding(16).background(.white, in: RoundedRectangle(cornerRadius: 20))
+                    if model.activity == .sing {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(model.heardVoice).font(.caption.bold()).foregroundStyle(Bloom.ink)
+                                Spacer()
+                                Toggle("自动人声音区", isOn: $model.automaticVoiceRange).font(.caption).fixedSize()
+                            }
+                            ProgressView(value: min(1, microphone.level * 25)).tint(Bloom.pink).accessibilityLabel("人声收音强度")
+                            Text(microphone.inputStatus + " · " + model.voiceRangeStatus).font(.caption2).foregroundStyle(Bloom.lilac)
+                        }
+                    }
                     SolfegeScore(model: model, wide: geometry.size.width > 700)
                         .background(.white, in: RoundedRectangle(cornerRadius: 18))
                     if model.activity == .sing, !model.singingResults.isEmpty {
@@ -85,6 +96,7 @@ private struct SolfegeContent: View {
         .onChange(of: model.mode) { _ in model.configure() }
         .onChange(of: model.hand) { _ in model.configure() }
         .onChange(of: model.octave) { _ in model.configure() }
+        .onChange(of: model.automaticVoiceRange) { _ in model.configure() }
         .onChange(of: scenePhase) { phase in if phase != .active { model.stop() } }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { model.stop(); UIApplication.shared.isIdleTimerDisabled = false }

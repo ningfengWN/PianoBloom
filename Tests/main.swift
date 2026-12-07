@@ -574,4 +574,29 @@ check(assisted.mastered == 0 && !assisted.advanceIfReady(), "corrections and rev
 assisted.select(.phraseThree)
 check(assisted.stage == .phraseThree, "stages remain manually selectable")
 
+// Human voice: ASR homophones must map without using the expected answer.
+for (word, index) in [("朵",0),("蕊",1),("蜜",2),("罚",3),("梭",4),("蜡",5),("溪",6),("这个音是米",2),("我说的是咪呀",2),("咪咪",2)] {
+    check(SpokenNote.parse(word) == index, "spoken homophone maps to its own note independent of the target")
+}
+for text in ["多米", "拉西", "Do Re", "不知道", "Mi Fa", "我说的是"] {
+    check(SpokenNote.parse(text) == nil, "multiple or unknown spoken notes remain ungraded")
+}
+var childRange = SingingVoiceRange()
+for _ in 0..<5 { _ = childRange.normalize(Music.frequency(72), rms: 0.05, firstMidi: 60) }
+check(childRange.semitones == 12, "a stable child voice can establish one octave above the written register")
+let shiftedWrong = childRange.normalize(Music.frequency(75), rms: 0.05, firstMidi: 60)!
+check(abs(Music.pitch(shiftedWrong, reference: Music.standardC) - 63) < 0.001, "locked octave mapping preserves a later wrong semitone instead of fitting it to the target")
+var wrongRange = SingingVoiceRange()
+for _ in 0..<20 { _ = wrongRange.normalize(Music.frequency(74), rms: 0.05, firstMidi: 60) }
+check(wrongRange.semitones == nil, "wrong note class cannot establish the voice register")
+var silentRange = SingingVoiceRange()
+for _ in 0..<10 { _ = silentRange.normalize(Music.frequency(72), rms: 0.0001, firstMidi: 60) }
+check(silentRange.semitones == nil, "quiet input cannot calibrate a voice range")
+var vibratoFollow = SingingFollowAssessment(notes: [SingingNote(sourceIndex: 0, midi: 60, start: 0, duration: 1)])
+for i in 0..<7 {
+    let semitone = 60.0 + (i % 2 == 0 ? -0.55 : 0.55)
+    vibratoFollow.accept(frequency: Music.standardC * pow(2, (semitone - 60) / 12), rms: 0.05, time: Double(i) * 0.02, onset: 0)
+}
+check(vibratoFollow.finished, "median singing stability tolerates small vibrato across rounded MIDI boundaries")
+
 print("PASS: \(checks) production core checks")
