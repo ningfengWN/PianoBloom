@@ -32,7 +32,7 @@ final class RhythmAudioRecorder {
             guard skip < samples.count else { return }
             do {
                 if self.file == nil {
-                    self.file = try AVAudioFile(forWriting: self.pending, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000], commonFormat: .pcmFormatFloat32, interleaved: false)
+                    self.file = try AVAudioFile(forWriting: self.pending, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1], commonFormat: .pcmFormatFloat32, interleaved: false)
                 }
                 guard let file = self.file, abs(file.processingFormat.sampleRate - sampleRate) < 1,
                       let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(samples.count - skip)),
