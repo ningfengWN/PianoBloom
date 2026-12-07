@@ -204,7 +204,6 @@ struct SingingFollowAssessment {
             guard quiet || (onset.map { $0 > lastAcceptedTime + 0.12 } ?? false) else { status = "请换气或重新起音，再唱同一个音"; return }
             needsAttack = false
         }
-        guard time - lastAcceptedTime >= 0.15 else { return }
         let pitch = Music.pitch(frequency, reference: Music.standardC)
         if let last = recentPitches.last, abs(pitch - last) > 1.2 { recentPitches = [] }
         recentPitches.append(pitch); recentPitches = Array(recentPitches.suffix(5))
@@ -215,6 +214,7 @@ struct SingingFollowAssessment {
         results[position] = SingingResult(cents: cents, timingError: nil)
         guard abs(cents) <= 70 else { status = "音高偏\(cents > 0 ? "高" : "低") \(Int(abs(cents))) 音分，调整后再唱"; return }
         guard canAdvance else { status = "正在确认整段人声音区"; return }
+        guard time - lastAcceptedTime >= 0.15 else { status = "正在确认下一个唱音"; return }
         status = "唱对啦"
         let previous = notes[position].midi
         position += 1; lastAcceptedTime = time; recentPitches = []; quiet = false
