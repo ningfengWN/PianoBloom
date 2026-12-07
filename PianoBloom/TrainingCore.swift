@@ -20,6 +20,7 @@ struct RhythmAttempt {
     var errors: [Int: Double] = [:]
     var extras = 0
     private var lastHit = -Double.infinity
+    init(lesson: RhythmLesson, bpm: Double) { self.lesson = lesson; self.bpm = bpm }
     var secondsPerBeat: Double { 60 / min(120, max(40, bpm)) }
     var tolerance: Double { min(0.14, secondsPerBeat * 0.20) }
     mutating func hit(at elapsed: Double) -> Double? {

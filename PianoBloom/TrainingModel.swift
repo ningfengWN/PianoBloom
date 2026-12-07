@@ -42,9 +42,11 @@ final class NoteSpeech: ObservableObject {
             let e = AVAudioEngine(), req = SFSpeechAudioBufferRecognitionRequest()
             req.requiresOnDeviceRecognition = true; req.shouldReportPartialResults = true
             req.contextualStrings = ["哆", "来", "咪", "发", "嗦", "拉", "西", "Do", "Re", "Mi", "Fa", "Sol", "La", "Si"]
-            engine = e; request = req; text = ""
-            let input = e.inputNode
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in req.append(buffer) }
+            text = ""
+            let input = e.inputNode, format = e.inputNode.outputFormat(forBus: 0)
+            guard format.channelCount > 0, format.sampleRate > 0 else { throw NSError(domain: "NoteSpeech", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风输入。"]) }
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in req.append(buffer) }
+            engine = e; request = req
             recognition = recognizer.recognitionTask(with: req) { [weak self] result, error in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
