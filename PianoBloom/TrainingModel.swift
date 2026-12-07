@@ -169,6 +169,7 @@ final class TrainingModel: ObservableObject {
                     self.stop(); self.feedback = "示范结束啦，点击开始练习，再跟着亮点拍。"
                 }
             }
+            if let timer { RunLoop.main.add(timer, forMode: .common) }
         }
         catch { feedback = error.localizedDescription }
     }
@@ -212,13 +213,15 @@ final class TrainingModel: ObservableObject {
             } else { self.elapsed = total }
             if !self.endlessRhythm && total >= period + 0.2 { self.finishRhythm() }
         }
+        if let timer { RunLoop.main.add(timer, forMode: .common) }
     }
     func rhythmError(cycle: Int, index: Int) -> Double? {
         rhythmRounds[cycle]?.errors[index]
     }
     func finishRhythm() {
         guard running, let epoch, let attempt else { stop(); return }
-        let total = max(0, ProcessInfo.processInfo.systemUptime - epoch)
+        let total = ProcessInfo.processInfo.systemUptime - epoch
+        guard total >= 0 else { stop(); rhythmDone = false; feedback = "已取消预备，准备好后再开始。"; return }
         let period = attempt.lesson.length * attempt.secondsPerBeat
         var totals = RhythmTotals()
         if endlessRhythm {
