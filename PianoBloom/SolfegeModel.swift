@@ -297,7 +297,7 @@ final class SolfegeModel: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         let countDuration = Double(score.beatsPerBar) * 60 / bpm
         epoch = now + countDuration; elapsed = -countDuration; running = true
-        feedback = "预备，跟着倒计时，再唱亮起来的唱名。"
+        feedback = "预备，跟着倒计时，再唱亮起来的音符。"
         if countdownSound { countSound.play(beats: score.beatsPerBar, secondsPerBeat: 60 / bpm, remaining: countDuration) }
         startTimer()
     }

@@ -108,7 +108,7 @@ private struct SolfegeScore: View {
                             flowMode: false, grayPositions: [], position: model.scorePosition,
                             notationScale: displayScale, hands: model.hand,
                             beat: model.elapsed * model.bpm / 60, running: model.running,
-                            pops: [], popCompleted: { _ in }, showsNoteNames: false)
+                            pops: [], popCompleted: { _ in }, showsNoteNames: model.activity == .listen)
                             .frame(height: 236 * displayScale).id(row)
                     }
                 }.padding(.horizontal, 8).padding(.vertical, 10)
