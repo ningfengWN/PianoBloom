@@ -182,6 +182,7 @@ final class SolfegeModel: ObservableObject {
         following = SingingFollowAssessment(notes: initialAssessment.notes)
         microphone.recognitionEngine = .basic // Human voice uses single-pitch YIN, never the piano model.
         microphone.polyphonic = false
+        microphone.humanVoice = true
         microphone.onReady = { [weak self] in self?.startSingingClock() }
         microphone.onFrame = { [weak self] frame in self?.receive(frame) }
         microphone.onStop = { [weak self] in
@@ -335,9 +336,9 @@ final class SolfegeModel: ObservableObject {
         // Show raw capture and detected pitch separately: silence and a mismatched note are different states.
         if frame.time - lastVoiceDisplay >= 0.1 {
             lastVoiceDisplay = frame.time
-            if let f = frame.frequency, f.isFinite, f > 0, frame.rms >= 0.003 {
+            if let f = frame.frequency, f.isFinite, f > 0, frame.rms >= 0.0015 {
                 heardVoice = "听到 \(Music.name(Int(Music.pitch(f, reference: Music.standardC).rounded()))) · \(Int(f)) Hz"
-            } else { heardVoice = frame.rms >= 0.003 ? "收到声音，音高还不稳定" : "声音较小，请靠近麦克风唱" }
+            } else { heardVoice = frame.rms >= 0.0015 ? "收到声音，音高还不稳定" : "声音较小，请靠近麦克风唱" }
         }
         // Pitch describes the middle of the YIN window; onset describes the attack.
         let time = frame.time - epoch - 0.064
@@ -345,10 +346,10 @@ final class SolfegeModel: ObservableObject {
         let frequency = automaticVoiceRange && !notes.isEmpty ? voiceRange.normalize(frame.frequency, rms: frame.rms, firstMidi: notes[0].midi) : frame.frequency
         if mode == .follow {
             let previous = following.position
-            following.accept(frequency: frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch })
+            following.accept(frequency: frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch }, canAdvance: !automaticVoiceRange || voiceRange.semitones != nil)
             if following.finished { stop(); completed = true; feedback = "唱完啦！" }
             else if following.position > previous { feedback = "对啦，继续下一个音。" }
-            else if following.results[following.position]?.grade == .wrong { feedback = "这个音还没唱准，试着调整音高。" }
+            else { feedback = following.status }
         } else {
             assessment.accept(frequency: frequency, rms: frame.rms, time: time, onset: frame.onsetTime.map { $0 - epoch })
             if elapsed >= 0 { feedback = "保持连贯，结束后一起看音高和节奏。" }

@@ -24,6 +24,7 @@ final class Microphone: ObservableObject {
     @Published private(set) var recognitionDelay = 0.0
     private var modelClient: OnsetsVelocitiesClient?
     var polyphonic = false
+    var humanVoice = false
     var reference = Music.standardC
     var onStop: (() -> Void)?
     private var sessionToken: UUID?
@@ -86,6 +87,9 @@ final class Microphone: ObservableObject {
             let client = usesModel ? OnsetsVelocitiesClient() : nil
             modelClient = client
             let analyzer = StreamAnalyzer(rate: format.sampleRate, polyphonic: polyphonic, reference: reference)
+            let voiceBuffer = humanVoice && !usesModel ? VoicePCMBuffer(sampleRate: format.sampleRate) : nil
+            var voiceEnvelope = 0.0
+            var voiceOnset: Double?
             let capacity = DispatchSemaphore(value: 2)
             var meterCounter = 0
             var clapDetector = ClapOnsetDetector()
@@ -115,6 +119,8 @@ final class Microphone: ObservableObject {
                 }
                 // Clapping uses raw transients and level feedback; no pitch analysis is needed.
                 if clapHandler != nil { return }
+                // Ingest before backpressure: never splice gaps into a sung vowel.
+                voiceBuffer?.append(samples, endTime: endTime)
                 guard capacity.wait(timeout: .now()) == .success else {
                     if usesModel { DispatchQueue.main.async { self.failModel("音频处理跟不上，已暂停。", token: token) } }
                     return
@@ -126,7 +132,20 @@ final class Microphone: ObservableObject {
                         client.append(samples, endTime: endTime)
                         return
                     }
-                    guard let frame = analyzer.append(samples, endTime: endTime) else { return }
+                    let frame: PitchFrame
+                    if let voiceBuffer {
+                        guard let window = voiceBuffer.takeLatest() else { return }
+                        var voice = PitchDetector.analyze(window.samples, sampleRate: window.sampleRate, time: window.time, voicingThreshold: 0.22)
+                        let tail = window.samples.suffix(320)
+                        let level = sqrt(tail.reduce(0.0) { $0 + Double($1 * $1) } / Double(tail.count))
+                        if level > max(0.002, voiceEnvelope * 1.7) { voiceOnset = window.time - Double(tail.count) / window.sampleRate }
+                        voiceEnvelope = max(level, voiceEnvelope * 0.87)
+                        if let voiceOnset, window.time - voiceOnset < 0.22 { voice.onsetTime = voiceOnset }
+                        frame = voice
+                    } else {
+                        guard let analyzed = analyzer.append(samples, endTime: endTime) else { return }
+                        frame = analyzed
+                    }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation == token, self.listening else { return }
                         self.onFrame?(frame)

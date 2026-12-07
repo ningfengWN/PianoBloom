@@ -285,6 +285,15 @@ private struct NoteTrainingScreen: View {
                         }.buttonStyle(.borderedProminent).disabled(model.correct)
                         Button(speech.active ? "暂停说音名" : "说音名（连续）") { model.speak() }.buttonStyle(.bordered).disabled(model.correct)
                     }.controlSize(.large)
+                    if let result = model.spokenResult {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("上次语音：" + result.text).font(.caption)
+                            Text(result.message).font(.title3.bold())
+                        }.foregroundStyle(result.correct == true ? Color.green : result.correct == false ? Color.red : Color.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                            .accessibilityElement(children: .combine)
+                    }
                     if speech.active || !speech.message.isEmpty { Text(speech.message).font(.caption).foregroundStyle(Bloom.lilac) }
                     MicrophoneStatus(microphone: microphone)
                     DisclosureGroup("点选音名", isExpanded: $showChoices) {

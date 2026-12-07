@@ -599,4 +599,43 @@ for i in 0..<7 {
 }
 check(vibratoFollow.finished, "median singing stability tolerates small vibrato across rounded MIDI boundaries")
 
+// Exercise the PCM path under deliberate analysis backpressure, including the shared range/follow gate.
+for sampleRate in [44100.0, 48000.0] {
+    for every in [4,12] {
+        let buffer = VoicePCMBuffer(sampleRate: sampleRate)
+        let expected = [60,62,64].enumerated().map { SingingNote(sourceIndex: $0.offset, midi: $0.element, start: Double($0.offset) * 0.5, duration: 0.5) }
+        var follower = SingingFollowAssessment(notes: expected)
+        var range = SingingVoiceRange()
+        let count = Int(sampleRate * 1.5)
+        var frames = 0
+        for start in stride(from: 0, to: count, by: 512) {
+            let end = min(count, start + 512)
+            let pcm = (start..<end).map { i -> Float in
+                let t = Double(i) / sampleRate
+                let midi = [72,74,76][min(2, Int(t / 0.5))]
+                let phase = 2 * Double.pi * Music.frequency(midi) * t
+                return Float(0.008 * sin(phase) + 0.004 * sin(phase * 2) + 0.002 * sin(phase * 3))
+            }
+            buffer.append(pcm, endTime: Double(end) / sampleRate)
+            if (start / 512 + 1) % every == 0, let window = buffer.takeLatest() {
+                check(window.sampleRate >= 8000 && window.samples.count == 1024, "voice analysis receives bounded, contiguous windows at both device rates")
+                let detected = PitchDetector.analyze(window.samples, sampleRate: window.sampleRate, time: window.time, voicingThreshold: 0.22)
+                let f = range.normalize(detected.frequency, rms: detected.rms, firstMidi: 60)
+                follower.accept(frequency: f, rms: detected.rms, time: detected.time, onset: nil, canAdvance: range.semitones != nil)
+                frames += 1
+            }
+        }
+        check(frames > 5 && follower.finished && range.semitones == 12, "quiet voiced PCM completes three sung notes despite delayed analysis without dropping capture packets")
+    }
+}
+check(PitchDetector.analyze(Array(noise.prefix(1024)), sampleRate: 8000, time: 0, voicingThreshold: 0.22).frequency == nil, "voice profile still rejects unpitched noise")
+check(SpokenAnswerResult(text: "蜜", expectedMidi: 64).correct == true, "recognized Mi produces an explicit correct result")
+check(SpokenAnswerResult(text: "蜜", expectedMidi: 60).correct == false, "recognized wrong note produces an explicit wrong result")
+check(SpokenAnswerResult(text: "没听清", expectedMidi: 60).correct == nil, "unrecognized speech remains distinct from a wrong musical answer")
+var pendingRangeFollow = SingingFollowAssessment(notes: [SingingNote(sourceIndex: 0, midi: 60, start: 0, duration: 1)])
+for i in 0..<5 { pendingRangeFollow.accept(frequency: Music.frequency(60), rms: 0.1, time: Double(i) * 0.04, onset: nil, canAdvance: false) }
+check(pendingRangeFollow.position == 0, "unstable octave estimates cannot advance the singing cursor")
+pendingRangeFollow.accept(frequency: Music.frequency(60), rms: 0.1, time: 0.2, onset: nil, canAdvance: true)
+check(pendingRangeFollow.finished, "range confirmation reuses already stable pitch rather than requiring a second waiting window")
+
 print("PASS: \(checks) production core checks")

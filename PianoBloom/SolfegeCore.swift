@@ -54,7 +54,7 @@ struct SingingAssessment {
         }
     }
     mutating func accept(frequency: Double?, rms: Double, time: Double, onset: Double?) {
-        guard time >= 0, rms >= 0.003 else { return }
+        guard time >= 0, rms >= 0.0015 else { return }
         if let frequency, frequency.isFinite, (70...1400).contains(frequency),
            let index = notes.indices.first(where: { time >= notes[$0].start && time < notes[$0].start + notes[$0].duration }) {
             let note = notes[index]
@@ -190,29 +190,32 @@ struct SingingFollowAssessment {
     private(set) var position = 0
     private(set) var results: [Int: SingingResult] = [:]
     private var recentPitches: [Double] = []
+    private(set) var status = "等待清晰唱音"
     private var lastAcceptedTime = -Double.infinity
     private var needsAttack = false
     private var quiet = true
     var finished: Bool { position >= notes.count }
-    mutating func accept(frequency: Double?, rms: Double, time: Double, onset: Double?) {
+    mutating func accept(frequency: Double?, rms: Double, time: Double, onset: Double?, canAdvance: Bool = true) {
         guard !finished, time >= 0 else { return }
-        guard rms >= 0.003, let frequency, frequency.isFinite, (70...1400).contains(frequency) else {
-            recentPitches = []; if rms < 0.003 { quiet = true }; return
+        guard rms >= 0.0015, let frequency, frequency.isFinite, (70...1400).contains(frequency) else {
+            recentPitches = []; status = rms < 0.0015 ? "声音较小" : "正在找稳定音高"; if rms < 0.0015 { quiet = true }; return
         }
         if needsAttack {
-            guard quiet || (onset.map { $0 > lastAcceptedTime + 0.12 } ?? false) else { return }
+            guard quiet || (onset.map { $0 > lastAcceptedTime + 0.12 } ?? false) else { status = "请换气或重新起音，再唱同一个音"; return }
             needsAttack = false
         }
         guard time - lastAcceptedTime >= 0.15 else { return }
         let pitch = Music.pitch(frequency, reference: Music.standardC)
         if let last = recentPitches.last, abs(pitch - last) > 1.2 { recentPitches = [] }
-        recentPitches.append(pitch); recentPitches = Array(recentPitches.suffix(7))
-        guard recentPitches.count >= 5 else { return }
+        recentPitches.append(pitch); recentPitches = Array(recentPitches.suffix(5))
+        guard recentPitches.count >= 3 else { status = "已听到唱音，再保持一小会儿"; return }
         let ordered = recentPitches.sorted()
-        guard ordered.last! - ordered.first! <= 1.2 else { return }
+        guard ordered.last! - ordered.first! <= 1.2 else { status = "音高有些晃动，请唱稳一点"; return }
         let cents = (ordered[ordered.count / 2] - Double(notes[position].midi)) * 100
         results[position] = SingingResult(cents: cents, timingError: nil)
-        guard abs(cents) <= 70 else { return }
+        guard abs(cents) <= 70 else { status = "音高偏\(cents > 0 ? "高" : "低") \(Int(abs(cents))) 音分，调整后再唱"; return }
+        guard canAdvance else { status = "正在确认整段人声音区"; return }
+        status = "唱对啦"
         let previous = notes[position].midi
         position += 1; lastAcceptedTime = time; recentPitches = []; quiet = false
         needsAttack = !finished && notes[position].midi == previous
@@ -226,7 +229,7 @@ struct SingingVoiceRange {
     private var candidate: Int?
     private var frames = 0
     mutating func normalize(_ frequency: Double?, rms: Double, firstMidi: Int) -> Double? {
-        guard let frequency, frequency.isFinite, (70...1400).contains(frequency), rms >= 0.003 else {
+        guard let frequency, frequency.isFinite, (70...1400).contains(frequency), rms >= 0.0015 else {
             candidate = nil; frames = 0; return nil
         }
         if let semitones { return frequency / pow(2, Double(semitones) / 12) }
@@ -239,7 +242,7 @@ struct SingingVoiceRange {
             return normalized // Wrong pitch classes still produce explicit feedback, never a range lock.
         }
         if candidate == shift { frames += 1 } else { candidate = shift; frames = 1 }
-        guard frames >= 5 else { return nil }
+        guard frames >= 3 else { return normalized }
         semitones = shift
         return normalized
     }

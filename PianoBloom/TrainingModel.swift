@@ -11,13 +11,14 @@ final class NoteSpeech: ObservableObject {
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
+    private var recognizer: SFSpeechRecognizer?
     private var deadline: DispatchWorkItem?
     private var stableUtterance: DispatchWorkItem?
     private var generation = UUID()
     private var lease: UUID?
     private var text = ""
     func start() {
-        stop(); active = true; message = "正在申请语音权限…"
+        stop(); text = ""; active = true; message = "正在申请语音权限…"
         let token = generation
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             DispatchQueue.main.async {
@@ -37,6 +38,7 @@ final class NoteSpeech: ObservableObject {
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             fail("此设备的本机中文语音识别暂不可用，可改用弹琴或点击音名。"); return
         }
+        self.recognizer = recognizer
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
@@ -57,7 +59,7 @@ final class NoteSpeech: ObservableObject {
                         if value != self.text {
                             self.text = value; self.message = "听到：\(value)"
                             self.stableUtterance?.cancel()
-                            if SpokenNote.parse(value) != nil {
+                            if !value.isEmpty {
                                 let item = DispatchWorkItem { [weak self] in
                                     guard let self, self.generation == token else { return }
                                     self.deliver()
@@ -68,7 +70,10 @@ final class NoteSpeech: ObservableObject {
                         }
                     }
                     if result?.isFinal == true { self.deliver() }
-                    else if error != nil { self.fail("没能识别清楚，请再说一次，或点击音名回答。") }
+                    else if error != nil {
+                        if !self.text.isEmpty { self.deliver() }
+                        else { self.fail("没有识别清楚，正在重新聆听；也可以点击音名回答。"); self.retrySilence?() }
+                    }
                 }
             }
             try e.start(); message = "说一个音名，识别后会自动提交。"
@@ -97,7 +102,7 @@ final class NoteSpeech: ObservableObject {
     func stop() {
         generation = UUID(); deadline?.cancel(); deadline = nil; stableUtterance?.cancel(); stableUtterance = nil
         engine?.stop(); engine?.inputNode.removeTap(onBus: 0); engine = nil
-        request?.endAudio(); request = nil; recognition?.cancel(); recognition = nil; active = false
+        request?.endAudio(); request = nil; recognition?.cancel(); recognition = nil; recognizer = nil; active = false
         if let lease { self.lease = nil; if AudioSessionOwnership.shared.release(lease) { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } }
     }
 }
@@ -128,7 +133,9 @@ private final class QuizAnswerFeedback: NSObject, AVSpeechSynthesizerDelegate {
             deadline = work; DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         } catch { complete() }
     }
-    func wrong() {
+    func wrong() { tone(correct: false) }
+    func success() { tone(correct: true) }
+    private func tone(correct: Bool) {
         stop()
         do {
             try activate()
@@ -138,7 +145,7 @@ private final class QuizAnswerFeedback: NSObject, AVSpeechSynthesizerDelegate {
             data.append(Data("RIFF".utf8)); word(UInt32(36 + count * 2), 4); data.append(Data("WAVEfmt ".utf8)); word(16,4); word(1,2); word(1,2); word(16000,4); word(32000,4); word(2,2); word(16,2); data.append(Data("data".utf8)); word(UInt32(count * 2),4)
             for i in 0..<count {
                 let t = Double(i) / rate, local = t < 0.11 ? t : t - 0.11
-                let value = sin(2 * .pi * (t < 0.11 ? 330.0 : 220.0) * local) * min(1, local / 0.004) * exp(-local * 25) * 0.25
+                let value = sin(2 * .pi * (correct ? (t < 0.11 ? 660.0 : 880.0) : (t < 0.11 ? 330.0 : 220.0)) * local) * min(1, local / 0.004) * exp(-local * 25) * 0.25
                 word(UInt32(UInt16(bitPattern: Int16(value * 30000))), 2)
             }
             let audio = try AVAudioPlayer(data: data); player = audio; audio.volume = 0.8
@@ -202,6 +209,7 @@ final class TrainingModel: ObservableObject {
     @Published private(set) var studyIndex = 0
     @Published private(set) var studyReview = false
     @Published private(set) var noteWrong = false
+    @Published private(set) var spokenResult: SpokenAnswerResult?
     private var wrongThisNote = false
     private var quizTask: DispatchWorkItem?
     private var quizToken = UUID()
@@ -402,7 +410,7 @@ final class TrainingModel: ObservableObject {
             if !quizDone, answered > 0 { endQuiz() }
             study.select(stage); saveStudy()
         }
-        stop(); quizProgress.reset(); newStudyQuestion()
+        stop(); spokenResult = nil; quizProgress.reset(); newStudyQuestion()
     }
     private func newStudyQuestion() {
         stop(); speech.clearMessage(); correct = false; revealed = false; noteWrong = false
@@ -456,7 +464,7 @@ final class TrainingModel: ObservableObject {
     func submit(_ index: Int?, pitch: Int? = nil) {
         guard !correct, !quizDone else { return }
         guard let index = index ?? (pitch == nil ? nil : 0) else {
-            feedback = "请只说一个音名，例如“咪”或 Mi。"
+            feedback = "没有认清音名，未判对错。请再说一个音名，例如“咪”或 Mi。"
             if answerMode == .speech { continueQuiz(mode: .speech, advance: false) }
             return
         }
@@ -476,11 +484,14 @@ final class TrainingModel: ObservableObject {
                     guard let self, self.quizToken == token, !self.quizDone else { return }
                     self.continueQuiz(mode: .manual, advance: true, delay: 0.15)
                 }
-            } else { continueQuiz(mode: mode, advance: true) }
+            } else {
+                if mode == .speech { quizSound.success() }
+                continueQuiz(mode: mode, advance: true, delay: mode == .speech ? 1.4 : nil)
+            }
         } else {
             markStudyMistake(); feedback = "还差一点，看看音符在线上还是间里，再试一次。"
-            if answerMode == .manual { quizSound.wrong() }
-            if answerMode == .speech { continueQuiz(mode: .speech, advance: false) }
+            if answerMode == .manual || answerMode == .speech { quizSound.wrong() }
+            if answerMode == .speech { continueQuiz(mode: .speech, advance: false, delay: 1.2) }
         }
     }
     func listenPiano(waitForRelease: Bool = false) {
@@ -505,7 +516,12 @@ final class TrainingModel: ObservableObject {
     private func startSpeaking() {
         guard !quizDone, !correct else { return }
         stop(); answerMode = .speech
-        speech.answer = { [weak self] text in self?.submit(SpokenNote.parse(text)) }
+        speech.answer = { [weak self] text in
+            guard let self, self.answerMode == .speech, !self.quizDone else { return }
+            let result = SpokenAnswerResult(text: text, expectedMidi: self.note)
+            self.spokenResult = result
+            self.submit(result.noteIndex)
+        }
         speech.retrySilence = { [weak self] in
             guard let self, self.answerMode == .speech, !self.quizDone else { return }
             self.continueQuiz(mode: .speech, advance: false)

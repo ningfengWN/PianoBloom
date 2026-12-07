@@ -297,3 +297,18 @@ struct NoteStudyProgress: Codable {
         return StudyQuestion(notes: notes, review: !due.isEmpty)
     }
 }
+
+
+struct SpokenAnswerResult {
+    let text: String
+    let noteIndex: Int?
+    let expectedIndex: Int?
+    init(text: String, expectedMidi: Int) {
+        self.text = text; noteIndex = SpokenNote.parse(text); expectedIndex = SpokenNote.index(for: expectedMidi)
+    }
+    var correct: Bool? { noteIndex.map { $0 == expectedIndex } }
+    var message: String {
+        guard let noteIndex else { return "没有认清音名，未判对错，请再说一次。" }
+        return "识别为 " + SpokenNote.names[noteIndex] + (correct == true ? " · 答对啦 🌸" : " · 还没答对，再试一次")
+    }
+}

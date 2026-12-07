@@ -10,7 +10,7 @@ struct PitchFrame {
 
 enum PitchDetector {
     /// YIN with DC removal. Work at <= 16 kHz, off the audio callback.
-    static func analyze(_ samples: [Float], sampleRate: Double, time: Double) -> PitchFrame {
+    static func analyze(_ samples: [Float], sampleRate: Double, time: Double, voicingThreshold: Double = 0.16) -> PitchFrame {
         guard samples.count >= 1024, sampleRate >= 8000 else {
             return PitchFrame(frequency: nil, rms: 0, time: time)
         }
@@ -32,7 +32,7 @@ enum PitchDetector {
         }
         var lag = minLag
         while lag < maxLag - 1 {
-            if difference[lag] < 0.16 {
+            if difference[lag] < voicingThreshold {
                 while lag + 1 < maxLag && difference[lag + 1] < difference[lag] { lag += 1 }
                 let a = difference[lag - 1], b = difference[lag], c = difference[lag + 1]
                 let denominator = a - 2 * b + c
@@ -175,5 +175,42 @@ struct PracticeProgress {
         guard !complete else { return false }
         if midi == notes[position] { position += 1; return true }
         mistakes += 1; attempted.insert(position); return false
+    }
+}
+
+
+/// Always ingest microphone PCM, even while pitch analysis is busy. Analysis reads a bounded,
+/// contiguous recent window rather than concatenating packets separated by dropped buffers.
+final class VoicePCMBuffer {
+    struct Window { let samples: [Float]; let sampleRate: Double; let time: Double }
+    private let lock = NSLock()
+    private let stride: Int
+    private let rate: Double
+    private var samples: [Float] = []
+    private var sum = 0.0
+    private var partial = 0
+    private var fresh = 0
+    private var endTime = 0.0
+    init(sampleRate: Double) {
+        stride = max(1, Int(sampleRate / 8000))
+        rate = sampleRate / Double(stride)
+    }
+    func append(_ input: [Float], endTime: Double) {
+        lock.lock(); defer { lock.unlock() }
+        for value in input {
+            sum += Double(value); partial += 1
+            if partial == stride {
+                samples.append(Float(sum / Double(stride))); fresh += 1
+                partial = 0; sum = 0
+            }
+        }
+        if samples.count > 4096 { samples.removeFirst(samples.count - 4096) }
+        self.endTime = endTime - Double(partial) / (rate * Double(stride))
+    }
+    func takeLatest() -> Window? {
+        lock.lock(); defer { lock.unlock() }
+        guard samples.count >= 1024, fresh >= 320 else { return nil }
+        fresh = 0
+        return Window(samples: Array(samples.suffix(1024)), sampleRate: rate, time: endTime)
     }
 }
