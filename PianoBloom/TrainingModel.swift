@@ -149,7 +149,7 @@ final class TrainingModel: ObservableObject {
     func stop() {
         quizToken = UUID(); quizTask?.cancel(); quizTask = nil; answerMode = .manual
         running = false; rhythmDemo = false; timer?.invalidate(); timer = nil; sound.stop(); demo.stop()
-        microphone.onReady = nil; microphone.onFrame = nil; microphone.onStop = nil
+        microphone.onReady = nil; microphone.onFrame = nil; microphone.onClap = nil; microphone.onStop = nil
         microphone.stop(); speech.stop(); epoch = nil
     }
     func demoRhythm(_ lesson: RhythmLesson, bpm: Double) {
@@ -171,22 +171,28 @@ final class TrainingModel: ObservableObject {
     }
     func startRhythm(_ lesson: RhythmLesson, bpm: Double, piano: Bool) {
         stop(); rhythmDone = false; attempt = RhythmAttempt(lesson: lesson, bpm: bpm); tapCount = 0; lastAttack = -.infinity
-        feedback = piano ? "正在打开麦克风…" : "倒计时后，点击大圆鼓跟拍。"
+        feedback = piano ? "正在打开麦克风，准备弹琴打拍…" : "正在打开麦克风，准备拍手打拍…"
+        microphone.onReady = { [weak self] in self?.beginRhythm() }
         if piano {
-            microphone.onReady = { [weak self] in self?.beginRhythm() }
             microphone.onFrame = { [weak self] frame in
-                guard let self, self.running, frame.rms >= 0.008, let attack = frame.onsetTime, attack > self.lastAttack + 0.08 else { return }
+                guard let self, self.running, let epoch = self.epoch, frame.rms >= 0.008, let attack = frame.onsetTime, attack >= epoch, attack > self.lastAttack + 0.08 else { return }
                 self.lastAttack = attack; self.rhythmHit(at: attack)
             }
-            microphone.onStop = { [weak self] in
-                guard let self, self.running else { return }
-                self.stop(); self.feedback = "麦克风已中断，请重新开始这一轮。"
+        } else {
+            microphone.onClap = { [weak self] attack in
+                guard let self, self.running, let epoch = self.epoch, attack >= epoch else { return }
+                self.rhythmHit(at: attack)
             }
-            microphone.start()
-        } else { beginRhythm() }
+        }
+        microphone.onStop = { [weak self] in
+            guard let self, self.running else { return }
+            self.stop(); self.feedback = "麦克风已中断，请重新开始这一轮。"
+        }
+        microphone.start()
     }
     private func beginRhythm() {
         guard let attempt else { return }
+        feedback = "先数四拍，预备结束后再拍手或弹琴。"
         epoch = ProcessInfo.processInfo.systemUptime + 4 * attempt.secondsPerBeat
         elapsed = -4 * attempt.secondsPerBeat; running = true
         sound.play(beats: 4, secondsPerBeat: attempt.secondsPerBeat, remaining: 4 * attempt.secondsPerBeat)
@@ -200,13 +206,13 @@ final class TrainingModel: ObservableObject {
             }
         }
     }
-    func rhythmHit(at time: Double = ProcessInfo.processInfo.systemUptime) {
+    private func rhythmHit(at time: Double) {
         tapCount += 1; tapFlash.toggle()
         guard running, let epoch else {
-            feedback = rhythmDemo ? "收到你的点击！示范播放中，不计分。" : "收到第 \(tapCount) 下！请先点开始练习，数四拍后再跟拍。"
+            feedback = "请先开始练习，数四拍后再拍手或弹琴。"
             return
         }
-        guard time >= epoch else { feedback = "收到！现在是预备拍，倒计时结束后再拍。"; return }
+        guard time >= epoch else { feedback = "现在是预备拍，倒计时结束后再拍。"; return }
         if let error = attempt?.hit(at: time - epoch), let attempt {
             feedback = abs(error) <= attempt.tolerance ? "真稳！🌸" : error < 0 ? "早了一点，等一等。" : "晚了一点，再跟紧一些。"
         } else { feedback = "这一下没有对到拍点，继续跟拍。" }

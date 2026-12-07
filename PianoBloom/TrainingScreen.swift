@@ -8,7 +8,7 @@ struct TrainingHome: View {
                 Text("小兔训练营").font(.largeTitle.bold()).foregroundStyle(Bloom.ink)
                 Text("每天一点点，让眼睛、耳朵和小手一起进步。").foregroundStyle(Bloom.lilac)
                 NavigationLink { RhythmTrainingScreen(model: model) } label: {
-                    trainingCard("节拍训练", detail: "点一点打拍，也可以弹琴 · 六种基础节奏", icon: "hand.tap.fill")
+                    trainingCard("节拍训练", detail: "拍手收音，也可以弹琴 · 六种基础节奏", icon: "hand.tap.fill")
                 }
                 NavigationLink { NoteTrainingScreen(model: model) } label: {
                     trainingCard("识谱训练", detail: "看五线谱 · 弹出来或说出 Do Re Mi", icon: "music.note.list")
@@ -50,7 +50,7 @@ private struct RhythmTrainingScreen: View {
         ScrollView {
             VStack(spacing: 22) {
                 Picker("练习", selection: $lessonID) { ForEach(RhythmLesson.all) { Text($0.title).tag($0.id) } }.pickerStyle(.menu).disabled(model.running || microphone.requesting)
-                Picker("打拍方式", selection: $piano) { Text("点击打拍").tag(false); Text("弹琴打拍").tag(true) }.pickerStyle(.segmented).disabled(model.running || microphone.requesting)
+                Picker("打拍方式", selection: $piano) { Text("拍手打拍").tag(false); Text("弹琴打拍").tag(true) }.pickerStyle(.segmented).disabled(model.running || microphone.requesting)
                 HStack { Text("\(Int(bpm)) BPM").font(.headline); Slider(value: $bpm, in: 40...120, step: 1).accessibilityLabel("训练速度") }.disabled(model.running || microphone.requesting)
                 RhythmPatternView(lesson: lesson, attempt: model.attempt, showResult: model.rhythmDone, elapsed: model.elapsed, running: model.running || model.rhythmDemo, bpm: bpm)
                 if model.rhythmDemo { Label("正在示范 · 跟着亮点看节奏", systemImage: "play.circle.fill").font(.headline).foregroundStyle(Bloom.pink) }
@@ -61,19 +61,15 @@ private struct RhythmTrainingScreen: View {
                 }
                 Text(model.running && model.elapsed < 0 ? "预备 · \(max(1, Int(ceil(-model.elapsed / (60 / bpm)))))" : model.running ? "跟着亮起的拍点" : model.rhythmDone ? "小练习完成啦 🌷" : "先听示范，再来跟拍")
                     .font(.title2.bold()).foregroundStyle(Bloom.pink)
-                if !piano {
-                    Button { model.rhythmHit() } label: {
-                        VStack(spacing: 8) {
-                            Text(model.rhythmDemo ? "看示范" : "拍！").font(.system(size: 46, weight: .bold, design: .rounded))
-                            Text("已收到 \(model.tapCount) 下").font(.caption.bold())
-                        }.foregroundStyle(.white).frame(width: 210, height: 210)
-                            .background(model.tapFlash ? Bloom.lilac.gradient : Bloom.pink.gradient, in: Circle())
-                            .overlay(Circle().stroke(.white, lineWidth: 8).padding(10))
-                    }.buttonStyle(.plain).accessibilityLabel("打拍鼓面，已收到\(model.tapCount)下")
-                } else {
-                    Label("任意琴键都可以，只评起音节奏", systemImage: "pianokeys").font(.headline)
-                    ProgressView(value: min(1, microphone.level * 16)).tint(Bloom.pink)
-                }
+                VStack(spacing: 12) {
+                    Text(piano ? "🎹" : "👏").font(.system(size: 66))
+                    Text(model.rhythmDemo ? "看示范" : piano ? "弹琴打拍" : "请拍手").font(.title2.bold())
+                    Text("已收到 \(model.tapCount) 下").font(.headline)
+                }.foregroundStyle(Bloom.pink).frame(width: 210, height: 210)
+                    .background(model.tapFlash ? Bloom.pink.opacity(0.16) : .white, in: Circle())
+                    .accessibilityElement(children: .combine)
+                Label(piano ? "任意琴键都可以，只评起音节奏" : "对着 iPad 拍手，听到清晰的掌声后计拍", systemImage: piano ? "pianokeys" : "hands.clap.fill").font(.headline)
+                ProgressView(value: min(1, microphone.level * 16)).tint(Bloom.pink).accessibilityLabel("麦克风声音强度")
                 Text(model.feedback).font(.headline).foregroundStyle(Bloom.ink).frame(minHeight: 48).accessibilityAddTraits(.updatesFrequently)
                 MicrophoneStatus(microphone: microphone)
                 HStack(spacing: 20) {
@@ -82,7 +78,7 @@ private struct RhythmTrainingScreen: View {
                         if model.running || microphone.requesting { model.stop() } else { model.startRhythm(lesson, bpm: bpm, piano: piano) }
                     }.buttonStyle(.borderedProminent).controlSize(.large)
                 }
-                Text("每轮先数四拍。圆点表示要拍的时刻；“休”表示休止，“延”表示延长上一音并继续数拍。弹琴模式正式开始后只保留视觉拍点，减少提示声被麦克风误识；会汇总漏拍、多拍及早晚。").font(.caption).foregroundStyle(.secondary)
+                Text("每轮先数四拍。圆点表示要拍的时刻；“休”表示休止，“延”表示延长上一音并继续数拍。拍手和弹琴都通过麦克风收音；正式开始后只保留视觉拍点，减少提示声被误识；请在安静环境练习，会汇总漏拍、多拍及早晚。").font(.caption).foregroundStyle(.secondary)
             }.padding(24).frame(maxWidth: 850).frame(maxWidth: .infinity)
         }.background(Bloom.blush).navigationTitle("节拍训练").tint(Bloom.pink)
             .onAppear { model.stop(); model.attempt = nil; model.rhythmDone = false; model.feedback = "准备好了吗？" }

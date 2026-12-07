@@ -79,3 +79,27 @@ struct ContinuousQuizProgress {
     mutating func end() { ended = true }
     mutating func reset() { self = ContinuousQuizProgress() }
 }
+
+/// Transient detector for microphone claps; independent of musical pitch and score targets.
+struct ClapOnsetDetector {
+    private var floor = 0.001
+    private var previousLevel = 0.0
+    private var armed = true
+    private var lastOnset = -Double.infinity
+    init() {}
+    mutating func process(_ samples: [Float], sampleRate: Double, startTime: Double) -> Double? {
+        guard sampleRate.isFinite, sampleRate >= 8000, startTime.isFinite, !samples.isEmpty,
+              samples.allSatisfy({ $0.isFinite }) else { return nil }
+        let level = sqrt(samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(samples.count))
+        defer { previousLevel = level }
+        if level < max(0.003, floor * 2) { floor = max(0.0003, floor * 0.95 + level * 0.05) }
+        let threshold = max(0.006, floor * 4)
+        if level < threshold * 0.65 { armed = true }
+        guard armed, level >= threshold, level >= max(previousLevel * 2.2, floor * 4) else { return nil }
+        let peak = samples.indices.max(by: { abs(samples[$0]) < abs(samples[$1]) }) ?? 0
+        let onset = startTime + Double(peak) / sampleRate
+        guard onset - lastOnset >= 0.14 else { return nil }
+        armed = false; lastOnset = onset
+        return onset
+    }
+}

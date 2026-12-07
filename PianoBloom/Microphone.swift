@@ -14,6 +14,7 @@ final class Microphone: ObservableObject {
     private var loudBufferAt = 0.0
     var onReady: (() -> Void)?
     var onFrame: ((PitchFrame) -> Void)?
+    var onClap: ((Double) -> Void)?
     var onModelEvents: (([ModelOnset]) -> Void)?
     var recognitionEngine: RecognitionEngine = .basic
     var modelAddress = ""
@@ -86,6 +87,8 @@ final class Microphone: ObservableObject {
             let analyzer = StreamAnalyzer(rate: format.sampleRate, polyphonic: polyphonic, reference: reference)
             let capacity = DispatchSemaphore(value: 2)
             var meterCounter = 0
+            var clapDetector = ClapOnsetDetector()
+            let clapHandler = onClap
             input.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, audioTime in
                 guard let self, let channel = buffer.floatChannelData?[0] else { return }
                 meterCounter += 1
@@ -99,13 +102,21 @@ final class Microphone: ObservableObject {
                         if rms > 0.001 { self.loudBufferAt = self.lastBufferAt }
                     }
                 }
+                let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+                let endTime = (audioTime.isHostTimeValid ? AVAudioTime.seconds(forHostTime: audioTime.hostTime) : ProcessInfo.processInfo.systemUptime) + Double(buffer.frameLength) / format.sampleRate
+                if let clapHandler, let onset = clapDetector.process(samples, sampleRate: format.sampleRate, startTime: endTime - Double(buffer.frameLength) / format.sampleRate) {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == token, self.listening else { return }
+                        clapHandler(onset)
+                    }
+                }
+                // Clapping uses raw transients and level feedback; no pitch analysis is needed.
+                if clapHandler != nil { return }
                 guard capacity.wait(timeout: .now()) == .success else {
                     if usesModel { DispatchQueue.main.async { self.failModel("音频处理跟不上，已暂停。", token: token) } }
                     return
                 }
-                // Copy before leaving the callback: AVAudioEngine owns the buffer memory.
-                let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
-                let endTime = (audioTime.isHostTimeValid ? AVAudioTime.seconds(forHostTime: audioTime.hostTime) : ProcessInfo.processInfo.systemUptime) + Double(buffer.frameLength) / format.sampleRate
+                // The copied buffer remains valid on the analysis queue.
                 self.queue.async {
                     defer { capacity.signal() }
                     if let client {

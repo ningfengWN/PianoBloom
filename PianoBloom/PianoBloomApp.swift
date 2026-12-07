@@ -49,7 +49,7 @@ struct GardenHome: View {
                                 Image(systemName: "hand.tap.fill").font(.title)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text("小兔训练营").font(.title3.bold())
-                                    Text("节拍训练 · 打拍或弹琴　识谱训练 · 说出或弹出").font(.caption)
+                                    Text("节拍训练 · 拍手或弹琴　识谱训练 · 说出或弹出").font(.caption)
                                 }
                                 Spacer(); Image(systemName: "chevron.right")
                             }.foregroundStyle(Bloom.pink).padding(20).background(.white, in: RoundedRectangle(cornerRadius: 24))
