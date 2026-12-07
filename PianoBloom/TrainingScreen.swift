@@ -249,18 +249,36 @@ private struct NoteTrainingScreen: View {
     @ObservedObject private var microphone: Microphone
     @ObservedObject private var speech: NoteSpeech
     @Environment(\.scenePhase) private var scenePhase
-    @State private var clef: NoteClef = .treble
+    @State private var chooseStage = false
+    @State private var showChoices = false
     init(model: TrainingModel) { self.model = model; self.microphone = model.microphone; self.speech = model.speech }
     var body: some View {
         ScrollView {
             VStack(spacing: 22) {
-                Picker("谱号", selection: $clef) { ForEach(NoteClef.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+                DisclosureGroup(isExpanded: $chooseStage) {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(NoteStudyStage.allCases) { stage in
+                            Button(stage.title) { model.resetQuiz(stage: stage); chooseStage = false }
+                                .font(.caption.bold()).buttonStyle(.bordered)
+                                .tint(stage == model.study.stage ? Bloom.pink : Bloom.lilac)
+                        }
+                    }.padding(.top, 8)
+                } label: {
+                    Text("第 \(model.study.stage.rawValue + 1) 阶段 · " + model.study.stage.title).font(.headline).foregroundStyle(Bloom.ink)
+                }
+                VStack(spacing: 6) {
+                    ProgressView(value: Double(model.study.mastered), total: Double(model.study.stage.pool.count)).tint(Bloom.pink)
+                    Text("熟悉的位置 \(model.study.mastered)/\(model.study.stage.pool.count) · 熟练后自动进阶，也可自行选阶段")
+                        .font(.caption).foregroundStyle(Bloom.lilac)
+                }
                 Text(model.quizDone ? "完成啦！🌸" : "第 \(model.question) 题 · 已完成 \(model.answered) 题").font(.title2.bold()).foregroundStyle(Bloom.pink)
                 if !model.quizDone {
-                    NoteFlashCard(note: model.note, lower: model.lower, correct: model.correct)
+                    NoteFlashCard(note: model.note, lower: model.lower, correct: model.correct, notes: model.studyNotes.map(\.midi), activeIndex: model.studyIndex, wrong: model.noteWrong)
                         .frame(height: 250).background(.white, in: RoundedRectangle(cornerRadius: 28))
                         .accessibilityLabel("\(model.lower ? "低音" : "高音")谱号的待识别音符")
-                    Text("固定唱名：Do Re Mi Fa Sol La Si。弹琴回答需弹对音区；说音名和点选只判断唱名。").font(.caption).foregroundStyle(.secondary)
+                    Text(model.studyReview ? "🌷 易错位置复习" : model.studyNotes.count > 1 ? "从左往右 · 正在认第 \(model.studyIndex + 1)/\(model.studyNotes.count) 个音" : "先看谱号，再认线和间")
+                        .font(.subheadline.bold()).foregroundStyle(Bloom.pink)
+                    Text("弹琴需弹对音区；说音名一次说一个。短乐句逐音回答，不考速度。").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button(microphone.listening || microphone.requesting ? "停止听琴" : "弹琴回答") {
                             if microphone.listening || microphone.requesting { model.stop() } else { model.listenPiano() }
@@ -269,25 +287,27 @@ private struct NoteTrainingScreen: View {
                     }.controlSize(.large)
                     if speech.active || !speech.message.isEmpty { Text(speech.message).font(.caption).foregroundStyle(Bloom.lilac) }
                     MicrophoneStatus(microphone: microphone)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 75))], spacing: 12) {
-                        ForEach(SpokenNote.names.indices, id: \.self) { index in
-                            Button(SpokenNote.names[index]) { model.stop(); model.submit(index) }.font(.title3.bold()).buttonStyle(.bordered).disabled(model.correct)
-                        }
+                    DisclosureGroup("点选音名", isExpanded: $showChoices) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 75))], spacing: 12) {
+                            ForEach(SpokenNote.names.indices, id: \.self) { index in
+                                Button(SpokenNote.names[index]) { model.stop(); model.submit(index) }.font(.title3.bold()).buttonStyle(.bordered).disabled(model.correct)
+                            }
+                        }.padding(.top, 8)
                     }
                     Text(model.feedback).font(.headline).foregroundStyle(Bloom.ink).frame(minHeight: 44)
                     HStack(spacing: 24) {
+                        Button("位置提示") { model.positionHint() }.disabled(model.correct)
                         Button("看答案") { model.reveal() }.disabled(model.correct)
                         Button("结束练习") { model.endQuiz() }.buttonStyle(.borderedProminent)
                     }
                 } else {
                     Text(model.feedback).font(.title3)
-                    Button("再开始一轮") { model.resetQuiz(clef) }.buttonStyle(.borderedProminent)
+                    Button("再开始一轮") { model.resetQuiz() }.buttonStyle(.borderedProminent)
                 }
                 Text("说音名使用本机语音识别，首次使用需允许麦克风和语音权限。不支持时可弹琴或点选；答对后自动换题并继续聆听，点击结束练习才停止出题；这里不评唱歌音准。").font(.caption).foregroundStyle(.secondary)
             }.padding(24).frame(maxWidth: 850).frame(maxWidth: .infinity)
         }.background(Bloom.blush).navigationTitle("识谱训练").tint(Bloom.pink)
-            .onAppear { model.resetQuiz(clef) }
-            .onChange(of: clef) { value in model.resetQuiz(value) }
+            .onAppear { model.resetQuiz() }
             .onChange(of: scenePhase) { if $0 == .background { model.endQuiz() } }
             .onDisappear { if !model.quizDone { model.endQuiz() } else { model.stop() } }
     }
@@ -306,31 +326,45 @@ private struct NoteFlashCard: View {
     let note: Int
     let lower: Bool
     let correct: Bool
+    var notes: [Int] = []
+    var activeIndex = 0
+    var wrong = false
     var body: some View {
         Canvas { context, size in
             let gap: CGFloat = 22, bottom = size.height / 2 + 44
-            let left: CGFloat = 32, right = size.width - 32, center = size.width * 0.57
-            let color = correct ? Bloom.mint : Bloom.ink
+            let left: CGFloat = 32, right = size.width - 32
             for line in 0..<5 {
                 var path = Path(); path.move(to: CGPoint(x: left, y: bottom - CGFloat(line) * gap)); path.addLine(to: CGPoint(x: right, y: bottom - CGFloat(line) * gap))
                 context.stroke(path, with: .color(Bloom.ink), lineWidth: 2)
             }
             context.draw(Text(lower ? "𝄢" : "𝄞").font(.system(size: 80)).foregroundColor(Bloom.ink), at: CGPoint(x: left + 30, y: bottom - 44))
-            let step = Music.staffStep(note) + (lower ? 10 : -2)
-            let y = bottom - CGFloat(step) * gap / 2
-            if y >= bottom + gap || y <= bottom - 5 * gap {
-                let first = y > bottom ? bottom + gap : bottom - 5 * gap
-                let strideValue: CGFloat = y > bottom ? gap : -gap
-                for line in stride(from: first, through: y, by: strideValue) {
-                    var ledger = Path(); ledger.move(to: CGPoint(x: center - 20, y: line)); ledger.addLine(to: CGPoint(x: center + 20, y: line))
-                    context.stroke(ledger, with: .color(color), lineWidth: 2)
+            let sequence = notes.isEmpty ? [note] : notes
+            for (index, pitch) in sequence.enumerated() {
+                let center = sequence.count == 1 ? size.width * 0.57 : left + 105 + CGFloat(index) * max(30, right - left - 140) / CGFloat(sequence.count - 1)
+                let active = index == activeIndex
+                let color: Color = index < activeIndex || (active && correct) ? Bloom.mint : active && wrong ? .red : Bloom.ink
+                let step = Music.staffStep(pitch) + (lower ? 10 : -2)
+                let y = bottom - CGFloat(step) * gap / 2
+                if active {
+                    context.fill(Path(roundedRect: CGRect(x: center - 21, y: 34, width: 42, height: 190), cornerRadius: 15), with: .color((wrong ? Color.red : Bloom.pink).opacity(0.10)))
                 }
+                if sequence.count > 1 {
+                    context.draw(Text("\(index + 1)").font(.caption.bold()).foregroundColor(active ? Bloom.pink : Bloom.lilac), at: CGPoint(x: center, y: 20))
+                }
+                if y >= bottom + gap || y <= bottom - 5 * gap {
+                    let first = y > bottom ? bottom + gap : bottom - 5 * gap
+                    let strideValue: CGFloat = y > bottom ? gap : -gap
+                    for line in stride(from: first, through: y, by: strideValue) {
+                        var ledger = Path(); ledger.move(to: CGPoint(x: center - 20, y: line)); ledger.addLine(to: CGPoint(x: center + 20, y: line))
+                        context.stroke(ledger, with: .color(color), lineWidth: 2)
+                    }
+                }
+                context.fill(Path(ellipseIn: CGRect(x: center - 12, y: y - 8, width: 24, height: 16)), with: .color(color))
+                let up = y >= bottom - 2 * gap
+                let stemX = center + (up ? 11 : -11)
+                var stem = Path(); stem.move(to: CGPoint(x: stemX, y: y)); stem.addLine(to: CGPoint(x: stemX, y: y + (up ? -60 : 60)))
+                context.stroke(stem, with: .color(color), lineWidth: 3)
             }
-            context.fill(Path(ellipseIn: CGRect(x: center - 12, y: y - 8, width: 24, height: 16)), with: .color(color))
-            let up = y >= bottom - 2 * gap
-            let stemX = center + (up ? 11 : -11)
-            var stem = Path(); stem.move(to: CGPoint(x: stemX, y: y)); stem.addLine(to: CGPoint(x: stemX, y: y + (up ? -60 : 60)))
-            context.stroke(stem, with: .color(color), lineWidth: 3)
         }
     }
 }

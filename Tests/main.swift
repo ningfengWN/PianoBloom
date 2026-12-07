@@ -529,4 +529,49 @@ check(!idleRhythm.expired(at: 7.7) && idleRhythm.expired(at: 7.8), "any new rhyt
 var combinedGate = RhythmInputGate()
 check(combinedGate.accept(at: 1) && !combinedGate.accept(at: 1.03), "screen tap and microphone transient from the same hit are not counted twice")
 check(combinedGate.accept(at: 1.25), "mixed input gate preserves eighth notes at 120 BPM")
+// Progressive reading: constrained pools, delayed review, genuine first-attempt mastery, phrases and persistence.
+var study = NoteStudyProgress()
+check(study.stage == .trebleThree && study.stage.pool.map(\.midi) == [60,62,64], "reading starts with three neighboring treble notes")
+for stage in NoteStudyStage.allCases {
+    study.select(stage)
+    for seed in 0..<100 {
+        let question = study.question(previous: nil, choice: seed)
+        check(question.notes.count == stage.phraseLength && question.notes.allSatisfy { stage.pool.contains($0) }, "stage question stays within its note set")
+        check(Set(question.notes.map(\.bass)).count == 1, "one phrase uses one explicit clef")
+        if stage.phraseLength > 1 {
+            check(zip(question.notes, question.notes.dropFirst()).allSatisfy { abs($0.0.midi - $0.1.midi) <= 2 && $0.0.midi != $0.1.midi }, "short phrases use adjacent notes")
+        }
+    }
+}
+study = NoteStudyProgress()
+let difficult = StudyNote(midi: 60, bass: false)
+study.markMistake(difficult); study.record(difficult, firstAttempt: false); study.finishQuestion()
+for _ in 0..<2 {
+    let q = study.question(previous: difficult, choice: 0)
+    check(!q.review && q.notes[0] != difficult, "wrong note waits for intervening questions")
+    study.record(q.notes[0], firstAttempt: true); study.finishQuestion()
+}
+let revisit = study.question(previous: nil, choice: 0)
+check(revisit.review && revisit.notes[0] == difficult, "wrong position returns after spaced questions")
+study = NoteStudyProgress()
+for _ in 0..<12 {
+    study.record(difficult, firstAttempt: true); study.finishQuestion()
+}
+check(!study.advanceIfReady(), "guessing one familiar note cannot promote the whole pool")
+for _ in 0..<4 {
+    for note in study.stage.pool { study.record(note, firstAttempt: true); study.finishQuestion() }
+}
+check(study.ready && study.advanceIfReady() && study.stage == .trebleFive, "stable first-attempt accuracy across every position unlocks the next set")
+check(study.recent.isEmpty && !study.ready, "each new stage needs its own evidence")
+study.markMistake(study.stage.pool[0])
+let restoredStudy = try! JSONDecoder().decode(NoteStudyProgress.self, from: JSONEncoder().encode(study))
+check(restoredStudy.stage == study.stage && restoredStudy.completed == study.completed && restoredStudy.skills.count == study.skills.count, "learning stage and weak positions survive Codable persistence")
+var assisted = NoteStudyProgress()
+for _ in 0..<20 {
+    for note in assisted.stage.pool { assisted.markMistake(note); assisted.record(note, firstAttempt: false); assisted.finishQuestion() }
+}
+check(assisted.mastered == 0 && !assisted.advanceIfReady(), "corrections and revealed answers do not count as first-attempt mastery")
+assisted.select(.phraseThree)
+check(assisted.stage == .phraseThree, "stages remain manually selectable")
+
 print("PASS: \(checks) production core checks")

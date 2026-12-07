@@ -171,3 +171,109 @@ struct RhythmInputGate {
         lastAccepted = time; return true
     }
 }
+
+
+// Learning stages are an app practice rule, not a diagnostic measure of reading ability.
+enum NoteStudyStage: Int, CaseIterable, Codable, Identifiable {
+    case trebleThree, trebleFive, trebleSeven, bassThree, bassFive, bassSeven, mixed, phraseTwo, phraseThree
+    var id: Int { rawValue }
+    var title: String {
+        ["高音 · 3个音", "高音 · 5个音", "高音 · 7个音", "低音 · 3个音", "低音 · 5个音", "低音 · 7个音", "高低音混合", "两个音乐句", "三个音乐句"][rawValue]
+    }
+    var phraseLength: Int { self == .phraseThree ? 3 : self == .phraseTwo ? 2 : 1 }
+    var pool: [StudyNote] {
+        let naturals = [0,2,4,5,7,9,11]
+        let count = [3,5,7,3,5,7,7,7,7][rawValue]
+        let high = naturals.prefix(count).map { StudyNote(midi: 60 + $0, bass: false) }
+        let low = naturals.prefix(count).map { StudyNote(midi: 48 + $0, bass: true) }
+        if rawValue < 3 { return high }
+        if rawValue < 6 { return low }
+        return high + low
+    }
+    var hint: String {
+        if rawValue < 3 { return "高音谱表：中央 Do 在下加一线上，Re 在它上方的间里，Mi 在第一线上。" }
+        if rawValue < 6 { return "低音谱表：Do 在第二间，Re 在第三线，Mi 在第三间。" }
+        return "先看谱号，再找位置。高音谱表第二线是 Sol；低音谱表第四线是 Fa。"
+    }
+}
+struct StudyNote: Codable, Equatable, Hashable {
+    let midi: Int
+    let bass: Bool
+    var key: String { "\(bass ? "b" : "t"):\(midi)" }
+}
+struct StudyQuestion {
+    let notes: [StudyNote]
+    let review: Bool
+}
+struct NoteStudyProgress: Codable {
+    struct Skill: Codable {
+        var streak = 0
+        var seen = 0
+        var due: Int?
+    }
+    private(set) var stage: NoteStudyStage = .trebleThree
+    private(set) var skills: [String: Skill] = [:]
+    private(set) var recent: [Bool] = []
+    private(set) var completed = 0
+    private(set) var strongestStage = 0
+    private func key(_ note: StudyNote) -> String { "\(stage.rawValue):" + note.key }
+    func streak(for note: StudyNote) -> Int { skills[key(note)]?.streak ?? 0 }
+    var mastered: Int { stage.pool.filter { streak(for: $0) >= 3 }.count }
+    var ready: Bool {
+        recent.count >= 12 && recent.filter { $0 }.count >= 11 && mastered == stage.pool.count
+    }
+    mutating func select(_ stage: NoteStudyStage) {
+        self.stage = stage; recent = []
+    }
+    mutating func markMistake(_ note: StudyNote) {
+        let id = key(note)
+        var skill = skills[id] ?? Skill()
+        skill.streak = 0
+        if skill.due == nil { skill.due = completed + 3 }
+        skills[id] = skill
+    }
+    mutating func record(_ note: StudyNote, firstAttempt: Bool) {
+        let id = key(note)
+        var skill = skills[id] ?? Skill()
+        skill.seen += 1
+        skill.streak = firstAttempt ? skill.streak + 1 : 0
+        if firstAttempt { skill.due = nil }
+        else if skill.due == nil { skill.due = completed + 3 }
+        skills[id] = skill
+        recent.append(firstAttempt); recent = Array(recent.suffix(12))
+    }
+    mutating func finishQuestion() { completed += 1 }
+    mutating func advanceIfReady() -> Bool {
+        guard ready, let next = NoteStudyStage(rawValue: stage.rawValue + 1) else { return false }
+        strongestStage = max(strongestStage, next.rawValue)
+        stage = next; recent = []
+        return true
+    }
+    func question(previous: StudyNote?, choice: Int = Int.random(in: 0..<10000)) -> StudyQuestion {
+        let pool = stage.pool
+        let due = pool.filter { (skills[key($0)]?.due ?? Int.max) <= completed }
+        var candidates = due.isEmpty ? pool.filter {
+            $0 != previous && (skills[key($0)]?.due == nil)
+        } : due
+        if candidates.isEmpty { candidates = pool }
+        // Prefer less secure positions; within that group, balance exposure.
+        let weakest = candidates.map { min(3, streak(for: $0)) }.min() ?? 0
+        candidates = candidates.filter { min(3, streak(for: $0)) == weakest }
+        let leastSeen = candidates.map { skills[key($0)]?.seen ?? 0 }.min() ?? 0
+        candidates = candidates.filter { (skills[key($0)]?.seen ?? 0) == leastSeen }
+        let first = candidates[abs(choice % candidates.count)]
+        var notes = [first]
+        if stage.phraseLength > 1 {
+            let staff = pool.filter { $0.bass == first.bass }.sorted { $0.midi < $1.midi }
+            var index = staff.firstIndex(of: first) ?? 0
+            let ascending = choice % 2 == 0
+            for _ in 1..<stage.phraseLength {
+                let step = ascending ? 1 : -1
+                let proposed = index + step
+                index = staff.indices.contains(proposed) ? proposed : index - step
+                notes.append(staff[index])
+            }
+        }
+        return StudyQuestion(notes: notes, review: !due.isEmpty)
+    }
+}

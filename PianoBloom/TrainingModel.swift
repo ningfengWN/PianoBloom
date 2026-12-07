@@ -197,7 +197,12 @@ final class TrainingModel: ObservableObject {
     var question: Int { max(1, quizProgress.completed + (correct ? 0 : 1)) }
     private enum AnswerMode { case manual, piano, speech }
     private var answerMode: AnswerMode = .manual
-    private var quizClef: NoteClef = .treble
+    @Published private(set) var study = NoteStudyProgress()
+    @Published private(set) var studyNotes = [StudyNote(midi: 60, bass: false)]
+    @Published private(set) var studyIndex = 0
+    @Published private(set) var studyReview = false
+    @Published private(set) var noteWrong = false
+    private var wrongThisNote = false
     private var quizTask: DispatchWorkItem?
     private var quizToken = UUID()
     @Published var note = 60
@@ -214,6 +219,7 @@ final class TrainingModel: ObservableObject {
     private var epoch: Double?
     private var lastAttack = -Double.infinity
     init() {
+        if let data = UserDefaults.standard.data(forKey: "noteStudyV1"), let saved = try? JSONDecoder().decode(NoteStudyProgress.self, from: data) { study = saved }
         let stored = UserDefaults.standard.double(forKey: "centralC")
         if stored > 240 && stored < 285 { microphone.reference = stored }
         if let data = UserDefaults.standard.data(forKey: "trainingRecords"), let saved = try? JSONDecoder().decode([TrainingRecord].self, from: data) { records = saved }
@@ -388,32 +394,49 @@ final class TrainingModel: ObservableObject {
             if AudioSessionOwnership.shared.release(lease) { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         }
     }
-    func resetQuiz(_ clef: NoteClef) {
-        stop(); quizClef = clef; quizProgress.reset(); nextNote(clef)
+    private func saveStudy() {
+        if let data = try? JSONEncoder().encode(study) { UserDefaults.standard.set(data, forKey: "noteStudyV1") }
     }
-    func nextNote(_ clef: NoteClef) {
-        stop(); speech.clearMessage(); correct = false; revealed = false; wrongThisQuestion = false; gate.reset()
-        let candidates = clef.pool.filter { $0 % 12 != note % 12 }
-        note = candidates.randomElement() ?? 60
-        lower = clef == .bass || (clef == .mixed && note < 60)
-        feedback = "看清音符，弹出来或说出音名；答对会自动换题。"
+    func resetQuiz(stage: NoteStudyStage? = nil) {
+        if let stage {
+            if !quizDone, answered > 0 { endQuiz() }
+            study.select(stage); saveStudy()
+        }
+        stop(); quizProgress.reset(); newStudyQuestion()
     }
-    func nextQuestion(_ clef: NoteClef) {
+    private func newStudyQuestion() {
+        stop(); speech.clearMessage(); correct = false; revealed = false; noteWrong = false
+        wrongThisQuestion = false; wrongThisNote = false; gate.reset()
+        let previous = StudyNote(midi: note, bass: lower)
+        let question = study.question(previous: previous)
+        studyNotes = question.notes; studyIndex = 0; studyReview = question.review
+        note = studyNotes[0].midi; lower = studyNotes[0].bass
+        feedback = studyReview ? "复习一个容易混淆的位置，再认一认。" : studyNotes.count > 1 ? "从左到右，一个音一个音读出或弹出，不要求速度。" : "先看谱号，再看线和间，答对自动下一题。"
+    }
+    private func nextStudyTarget() {
         guard correct, !quizDone else { return }
-        nextNote(clef)
+        if studyIndex + 1 < studyNotes.count {
+            stop(); studyIndex += 1
+            note = studyNotes[studyIndex].midi; lower = studyNotes[studyIndex].bass
+            correct = false; revealed = false; noteWrong = false; wrongThisNote = false; gate.reset()
+            feedback = "继续读右边的下一个音。"
+        } else {
+            let advanced = study.advanceIfReady(); saveStudy(); newStudyQuestion()
+            if advanced { feedback = "这组音已经很熟悉啦！试试" + study.stage.title + "。" }
+        }
     }
     func endQuiz() {
         guard !quizDone else { return }
         stop(); quizProgress.end()
         let score = quizProgress.score
         feedback = "本轮完成 \(answered) 题，首次答对 \(firstCorrect) 题。"
-        save(TrainingRecord(title: "识谱 · " + quizClef.rawValue, score: score, detail: feedback))
+        saveStudy(); save(TrainingRecord(title: "识谱 · " + study.stage.title, score: score, detail: feedback))
     }
     private func continueQuiz(mode: AnswerMode, advance: Bool, delay: Double? = nil) {
         let token = quizToken
         let task = DispatchWorkItem { [weak self] in
             guard let self, self.quizToken == token, !self.quizDone else { return }
-            if advance { self.nextQuestion(self.quizClef) }
+            if advance { self.nextStudyTarget() }
             switch mode {
             case .manual: break
             case .piano: self.listenPiano(waitForRelease: advance)
@@ -423,7 +446,13 @@ final class TrainingModel: ObservableObject {
         quizTask?.cancel(); quizTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + (delay ?? (advance ? 0.8 : 0.7)), execute: task)
     }
-    func reveal() { wrongThisQuestion = true; revealed = true; feedback = "这是 \(Music.solfege(note))（\(Music.name(note))）。再试一次吧。" }
+    private func markStudyMistake() {
+        wrongThisQuestion = true; noteWrong = true
+        if !wrongThisNote { study.markMistake(studyNotes[studyIndex]); saveStudy() }
+        wrongThisNote = true
+    }
+    func reveal() { markStudyMistake(); revealed = true; feedback = "这是 \(Music.solfege(note))（\(Music.name(note))）。再试一次吧。" }
+    func positionHint() { markStudyMistake(); feedback = study.stage.hint }
     func submit(_ index: Int?, pitch: Int? = nil) {
         guard !correct, !quizDone else { return }
         guard let index = index ?? (pitch == nil ? nil : 0) else {
@@ -434,8 +463,13 @@ final class TrainingModel: ObservableObject {
         let matches = pitch.map { $0 == note } ?? (index == SpokenNote.index(for: note))
         if matches {
             let mode = answerMode
-            correct = true; quizProgress.record(firstAttemptCorrect: !wrongThisQuestion)
-            stop(); feedback = "答对啦！🌸 马上出下一题。"
+            correct = true; noteWrong = false
+            study.record(studyNotes[studyIndex], firstAttempt: !wrongThisNote)
+            if studyIndex + 1 == studyNotes.count {
+                quizProgress.record(firstAttemptCorrect: !wrongThisQuestion); study.finishQuestion()
+            }
+            saveStudy()
+            stop(); feedback = studyIndex + 1 < studyNotes.count ? "答对啦！🌸 继续下一个音。" : "答对啦！🌸 马上出下一题。"
             if mode == .manual {
                 let token = quizToken
                 quizSound.say(index) { [weak self] in
@@ -444,7 +478,7 @@ final class TrainingModel: ObservableObject {
                 }
             } else { continueQuiz(mode: mode, advance: true) }
         } else {
-            wrongThisQuestion = true; feedback = "还差一点，看看音符在线上还是间里，再试一次。"
+            markStudyMistake(); feedback = "还差一点，看看音符在线上还是间里，再试一次。"
             if answerMode == .manual { quizSound.wrong() }
             if answerMode == .speech { continueQuiz(mode: .speech, advance: false) }
         }
