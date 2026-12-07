@@ -172,7 +172,7 @@ private struct MicrophoneStatus: View {
     @ObservedObject var microphone: Microphone
     @Environment(\.openURL) private var openURL
     var body: some View {
-        Text(microphone.inputStatus).font(.caption).foregroundStyle(.secondary)
+        if microphone.state != .stopped { Text(microphone.inputStatus).font(.caption).foregroundStyle(.secondary) }
         if microphone.state == .denied {
             Button("打开设置，允许麦克风") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
         } else if case let .failed(message) = microphone.state { Text(message).font(.caption).foregroundStyle(.red) }
