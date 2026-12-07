@@ -112,6 +112,9 @@ final class TrainingModel: ObservableObject {
     @Published var attempt: RhythmAttempt?
     @Published var rhythmDone = false
     @Published var rhythmDemo = false
+    @Published private(set) var rhythmCycle = 0
+    @Published private(set) var endlessRhythm = false
+    private var rhythmRounds: [Int: RhythmAttempt] = [:]
     @Published var tapCount = 0
     @Published var tapFlash = false
     @Published private(set) var quizProgress = ContinuousQuizProgress()
@@ -153,9 +156,9 @@ final class TrainingModel: ObservableObject {
         microphone.stop(); speech.stop(); epoch = nil
     }
     func demoRhythm(_ lesson: RhythmLesson, bpm: Double) {
-        stop(); rhythmDone = false; feedback = "先听一遍，再跟着练。"
+        stop(); rhythmDone = false; attempt = nil; rhythmCycle = 0; endlessRhythm = false; feedback = "先听一遍，再跟着练。"
         let events = lesson.beats.enumerated().map { i, beat in
-            ScoreEvent(beat: beat, duration: lesson.id == "rest" ? 0.5 : (i + 1 < lesson.beats.count ? lesson.beats[i + 1] : lesson.length) - beat, right: [72], left: [])
+            ScoreEvent(beat: beat, duration: lesson.id == "rest" ? 1 : (i + 1 < lesson.beats.count ? lesson.beats[i + 1] : lesson.length) - beat, right: [72], left: [])
         }
         do { let file = try PianoPreviewAudio.file(score: PianoScore(id: "demo", title: "", detail: "", beatsPerBar: 4, events: events), hands: .right, bpm: bpm); try demo.play(file: file)
             rhythmDemo = true; elapsed = 0
@@ -171,6 +174,7 @@ final class TrainingModel: ObservableObject {
     }
     func startRhythm(_ lesson: RhythmLesson, bpm: Double, piano: Bool) {
         stop(); rhythmDone = false; attempt = RhythmAttempt(lesson: lesson, bpm: bpm); tapCount = 0; lastAttack = -.infinity
+        endlessRhythm = piano; rhythmCycle = 0; rhythmRounds = [0: RhythmAttempt(lesson: lesson, bpm: bpm)]
         feedback = piano ? "正在打开麦克风，准备弹琴打拍…" : "正在打开麦克风，准备拍手打拍…"
         microphone.onReady = { [weak self] in self?.beginRhythm() }
         if piano {
@@ -198,23 +202,49 @@ final class TrainingModel: ObservableObject {
         sound.play(beats: 4, secondsPerBeat: attempt.secondsPerBeat, remaining: 4 * attempt.secondsPerBeat)
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             guard let self, let epoch = self.epoch, let attempt = self.attempt else { return }
-            self.elapsed = ProcessInfo.processInfo.systemUptime - epoch
-            if self.elapsed >= attempt.lesson.length * attempt.secondsPerBeat + 0.2 {
-                self.stop(); self.rhythmDone = true
-                self.feedback = "完成啦！\(attempt.score) 分 · 漏拍 \(attempt.misses) · 多拍 \(attempt.extras) · 偏早 \(attempt.early) · 偏晚 \(attempt.late)"
-                self.save(TrainingRecord(title: attempt.lesson.title, score: attempt.score, detail: self.feedback))
-            }
+            let total = ProcessInfo.processInfo.systemUptime - epoch
+            let period = attempt.lesson.length * attempt.secondsPerBeat
+            if self.endlessRhythm && total >= 0 {
+                let cycle = Int(total / period)
+                if self.rhythmRounds[cycle] == nil { self.rhythmRounds[cycle] = RhythmAttempt(lesson: attempt.lesson, bpm: attempt.bpm) }
+                self.rhythmCycle = cycle; self.attempt = self.rhythmRounds[cycle]
+                self.elapsed = total - Double(cycle) * period
+            } else { self.elapsed = total }
+            if !self.endlessRhythm && total >= period + 0.2 { self.finishRhythm() }
         }
     }
+    func rhythmError(cycle: Int, index: Int) -> Double? {
+        rhythmRounds[cycle]?.errors[index]
+    }
+    func finishRhythm() {
+        guard running, let epoch, let attempt else { stop(); return }
+        let total = max(0, ProcessInfo.processInfo.systemUptime - epoch)
+        let period = attempt.lesson.length * attempt.secondsPerBeat
+        var totals = RhythmTotals()
+        if endlessRhythm {
+            let finalCycle = Int(total / period)
+            for cycle in 0...finalCycle {
+                let round = rhythmRounds[cycle] ?? RhythmAttempt(lesson: attempt.lesson, bpm: attempt.bpm)
+                let partial = cycle == finalCycle ? total - Double(cycle) * period : nil
+                if cycle < finalCycle || (partial ?? 0) > 0.02 { totals.add(round, through: partial) }
+            }
+        } else { totals.add(self.attempt ?? attempt, through: min(total, period)) }
+        stop(); rhythmDone = true
+        feedback = "完成啦！\(totals.score) 分 · 跟上 \(totals.hits - totals.early - totals.late) · 漏拍 \(totals.misses) · 多拍 \(totals.extras) · 偏早 \(totals.early) · 偏晚 \(totals.late)"
+        save(TrainingRecord(title: attempt.lesson.title + " · \(Int(attempt.bpm)) BPM", score: totals.score, detail: feedback))
+    }
     private func rhythmHit(at time: Double) {
+        guard running, let epoch, time >= epoch, let current = attempt else { return }
         tapCount += 1; tapFlash.toggle()
-        guard running, let epoch else {
-            feedback = "请先开始练习，数四拍后再拍手或弹琴。"
-            return
-        }
-        guard time >= epoch else { feedback = "现在是预备拍，倒计时结束后再拍。"; return }
-        if let error = attempt?.hit(at: time - epoch), let attempt {
-            feedback = abs(error) <= attempt.tolerance ? "真稳！🌸" : error < 0 ? "早了一点，等一等。" : "晚了一点，再跟紧一些。"
+        let total = time - epoch
+        let period = current.lesson.length * current.secondsPerBeat
+        let cycle = endlessRhythm ? Int(total / period) : 0
+        var round = endlessRhythm ? (rhythmRounds[cycle] ?? RhythmAttempt(lesson: current.lesson, bpm: current.bpm)) : current
+        let error = round.hit(at: total - Double(cycle) * period)
+        rhythmRounds[cycle] = round
+        if !endlessRhythm || cycle == rhythmCycle { attempt = round }
+        if let error {
+            feedback = abs(error) <= round.tolerance ? "真稳！跟上啦 🌸" : error < 0 ? "早了一点，等一等。" : "晚了一点，再跟紧一些。"
         } else { feedback = "这一下没有对到拍点，继续跟拍。" }
     }
     func resetQuiz(_ clef: NoteClef) {

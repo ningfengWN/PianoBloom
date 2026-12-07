@@ -103,3 +103,52 @@ struct ClapOnsetDetector {
         return onset
     }
 }
+
+struct RhythmTotals {
+    private(set) var expected = 0
+    private(set) var hits = 0
+    private(set) var early = 0
+    private(set) var late = 0
+    private(set) var extras = 0
+    private var quality = 0.0
+    init() {}
+    var misses: Int { max(0, expected - hits) }
+    var score: Int { Int((100 * quality / Double(max(1, expected + extras))).rounded()) }
+    mutating func add(_ attempt: RhythmAttempt, through elapsed: Double? = nil) {
+        let indices = attempt.lesson.beats.indices.filter { index in
+            elapsed == nil || attempt.lesson.beats[index] * attempt.secondsPerBeat <= elapsed! || attempt.errors[index] != nil
+        }
+        expected += indices.count; extras += attempt.extras
+        for index in indices {
+            guard let error = attempt.errors[index] else { continue }
+            hits += 1
+            if error < -attempt.tolerance { early += 1 }
+            if error > attempt.tolerance { late += 1 }
+            quality += max(0, 1 - abs(error) / (attempt.secondsPerBeat * 0.42))
+        }
+    }
+}
+
+struct RhythmNotationSymbol {
+    let beat: Double
+    let duration: Double
+    let attackIndex: Int?
+    var isRest: Bool { attackIndex == nil }
+}
+extension RhythmLesson {
+    var notation: [RhythmNotationSymbol] {
+        var symbols: [RhythmNotationSymbol] = []
+        for (index, beat) in beats.enumerated() {
+            let next = index + 1 < beats.count ? beats[index + 1] : length
+            let duration = id == "rest" ? min(1, next - beat) : next - beat
+            symbols.append(RhythmNotationSymbol(beat: beat, duration: duration, attackIndex: index))
+            var cursor = beat + duration
+            while cursor < next - 0.001 {
+                let rest = min(1, next - cursor)
+                symbols.append(RhythmNotationSymbol(beat: cursor, duration: rest, attackIndex: nil))
+                cursor += rest
+            }
+        }
+        return symbols
+    }
+}
