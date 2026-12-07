@@ -724,8 +724,10 @@ private struct FreeListeningView: View {
                 Text(model.heard.sorted().map(Music.name).joined(separator: " ").isEmpty ? "—" : model.heard.sorted().map(Music.name).joined(separator: " "))
                     .font(.system(size: 64, weight: .bold, design: .rounded)).foregroundStyle(Bloom.pink)
                 Text(model.heard.sorted().map(Music.solfege).joined(separator: " ")).font(.title3).foregroundStyle(Bloom.lilac)
-                Text("一次弹一个音，自由探索，不计对错。").font(.subheadline).foregroundStyle(.secondary)
+                Text("本机单音识音 · 一次弹一个音，自由探索，不计对错。").font(.subheadline).foregroundStyle(.secondary)
                 ProgressView(value: min(1, microphone.level * 16)).tint(Bloom.pink).frame(maxWidth: 280)
+                Text(microphone.inputStatus).font(.subheadline).foregroundStyle(Bloom.lilac)
+                if !microphone.inputRoute.isEmpty { Text("当前输入：" + microphone.inputRoute).font(.caption).foregroundStyle(.secondary) }
                 if microphone.state == .denied {
                     Button("打开系统设置，允许麦克风") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
                 }

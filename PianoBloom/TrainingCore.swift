@@ -64,3 +64,18 @@ struct TrainingRecord: Codable, Identifiable {
     let score: Int
     let detail: String
 }
+
+struct ContinuousQuizProgress {
+    init() {}
+    private(set) var completed = 0
+    private(set) var firstCorrect = 0
+    private(set) var ended = false
+    var score: Int { completed == 0 ? 0 : Int((100 * Double(firstCorrect) / Double(completed)).rounded()) }
+    mutating func record(firstAttemptCorrect: Bool) {
+        guard !ended else { return }
+        completed += 1
+        if firstAttemptCorrect { firstCorrect += 1 }
+    }
+    mutating func end() { ended = true }
+    mutating func reset() { self = ContinuousQuizProgress() }
+}

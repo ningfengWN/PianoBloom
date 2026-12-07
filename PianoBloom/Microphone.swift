@@ -7,6 +7,11 @@ final class Microphone: ObservableObject {
     enum State: Equatable { case stopped, requesting, listening, denied, failed(String) }
     @Published private(set) var state: State = .stopped
     @Published private(set) var level = 0.0
+    @Published private(set) var inputStatus = "尚未开启麦克风"
+    @Published private(set) var inputRoute = ""
+    private var inputMonitor: Timer?
+    private var lastBufferAt = 0.0
+    private var loudBufferAt = 0.0
     var onReady: (() -> Void)?
     var onFrame: ((PitchFrame) -> Void)?
     var onModelEvents: (([ModelOnset]) -> Void)?
@@ -50,11 +55,13 @@ final class Microphone: ObservableObject {
         generation = UUID()
         let token = generation
         state = .requesting
+        inputStatus = recognitionEngine == .basic ? "正在申请麦克风权限…" : "正在连接 Mac 识音服务…"
+        inputRoute = ""; level = 0
         processedThrough = nil; recognitionDelay = 0
         AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
             DispatchQueue.main.async {
                 guard let self, self.generation == token, self.state == .requesting else { return }
-                if granted { self.open(token: token) } else { self.state = .denied; self.onStop?() }
+                if granted { self.open(token: token) } else { self.state = .denied; self.inputStatus = "麦克风权限未开启"; self.onStop?() }
             }
         }
     }
@@ -78,8 +85,20 @@ final class Microphone: ObservableObject {
             modelClient = client
             let analyzer = StreamAnalyzer(rate: format.sampleRate, polyphonic: polyphonic, reference: reference)
             let capacity = DispatchSemaphore(value: 2)
+            var meterCounter = 0
             input.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, audioTime in
                 guard let self, let channel = buffer.floatChannelData?[0] else { return }
+                meterCounter += 1
+                if meterCounter % 5 == 0 {
+                    let n = Int(buffer.frameLength)
+                    let rms = sqrt((0..<n).reduce(0.0) { $0 + Double(channel[$1] * channel[$1]) } / Double(max(1, n)))
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.lastBufferAt = ProcessInfo.processInfo.systemUptime
+                        self.level = rms
+                        if rms > 0.001 { self.loudBufferAt = self.lastBufferAt }
+                    }
+                }
                 guard capacity.wait(timeout: .now()) == .success else {
                     if usesModel { DispatchQueue.main.async { self.failModel("音频处理跟不上，已暂停。", token: token) } }
                     return
@@ -91,17 +110,11 @@ final class Microphone: ObservableObject {
                     defer { capacity.signal() }
                     if let client {
                         client.append(samples, endTime: endTime)
-                        let rms = sqrt(samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(max(1, samples.count)))
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.generation == token, self.listening else { return }
-                            self.level = rms
-                        }
                         return
                     }
                     guard let frame = analyzer.append(samples, endTime: endTime) else { return }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation == token, self.listening else { return }
-                        self.level = frame.rms
                         self.onFrame?(frame)
                     }
                 }
@@ -113,7 +126,7 @@ final class Microphone: ObservableObject {
                     do {
                         e.prepare(); try e.start()
                         self.recognitionDelay = delay
-                        self.state = .listening; self.onReady?()
+                        self.state = .listening; self.monitorInput(token: token); self.onReady?()
                     } catch { self.failModel(error.localizedDescription, token: token) }
                 }
                 client.onEvents = { [weak self] events, through, delay in
@@ -126,18 +139,35 @@ final class Microphone: ObservableObject {
                 client.start(address: modelAddress, token: modelToken, sampleRate: format.sampleRate)
             } else {
                 e.prepare(); try e.start()
-                state = .listening; onReady?()
+                state = .listening; monitorInput(token: token); onReady?()
             }
         } catch {
             stop()
-            state = .failed(error.localizedDescription)
+            state = .failed(error.localizedDescription); inputStatus = error.localizedDescription
+        }
+    }
+    private func monitorInput(token: UUID) {
+        inputMonitor?.invalidate()
+        lastBufferAt = ProcessInfo.processInfo.systemUptime; loudBufferAt = 0
+        inputRoute = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portName).joined(separator: "、")
+        inputStatus = "麦克风已启动，等待声音…"
+        inputMonitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.generation == token, self.listening else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - self.lastBufferAt > 3 {
+                self.failModel("麦克风已启动但没有音频输入，请断开蓝牙耳机、检查权限后重新开始。", token: token)
+            } else {
+                self.inputStatus = now - self.loudBufferAt > 3 ? "正在收到音频，但声音很小；请靠近声源或检查输入设备。" : "正在正常接收声音"
+            }
         }
     }
     private func failModel(_ message: String, token: UUID) {
         guard generation == token else { return }
-        stop(); state = .failed(message)
+        stop(); state = .failed(message); inputStatus = message
     }
     func stop() {
+        inputMonitor?.invalidate(); inputMonitor = nil
+        inputStatus = "收音已停止"; inputRoute = ""
         modelClient?.stop(); modelClient = nil
         generation = UUID() // Discard queued frames and cancelled permission callbacks.
         engine?.stop()

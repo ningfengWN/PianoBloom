@@ -7,10 +7,12 @@ final class NoteSpeech: ObservableObject {
     @Published private(set) var active = false
     @Published private(set) var message = ""
     var answer: ((String) -> Void)?
+    var retrySilence: (() -> Void)?
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var deadline: DispatchWorkItem?
+    private var stableUtterance: DispatchWorkItem?
     private var generation = UUID()
     private var lease: UUID?
     private var text = ""
@@ -50,12 +52,26 @@ final class NoteSpeech: ObservableObject {
             recognition = recognizer.recognitionTask(with: req) { [weak self] result, error in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
-                    if let result { self.text = result.bestTranscription.formattedString; self.message = "听到：\(self.text)" }
+                    if let result {
+                        let value = result.bestTranscription.formattedString
+                        if value != self.text {
+                            self.text = value; self.message = "听到：\(value)"
+                            self.stableUtterance?.cancel()
+                            if SpokenNote.parse(value) != nil {
+                                let item = DispatchWorkItem { [weak self] in
+                                    guard let self, self.generation == token else { return }
+                                    self.deliver()
+                                }
+                                self.stableUtterance = item
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: item)
+                            }
+                        }
+                    }
                     if result?.isFinal == true { self.deliver() }
                     else if error != nil { self.fail("没能识别清楚，请再说一次，或点击音名回答。") }
                 }
             }
-            try e.start(); message = "说一个音名，结束后点“说完了”。"
+            try e.start(); message = "说一个音名，识别后会自动提交。"
             timeout(after: 12, token: token)
         } catch { fail("语音启动失败：" + error.localizedDescription) }
     }
@@ -68,14 +84,18 @@ final class NoteSpeech: ObservableObject {
         deadline?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.generation == token else { return }
-            if self.text.isEmpty { self.fail("没有听清音名，请重试或点击音名回答。") } else { self.deliver() }
+            if self.text.isEmpty {
+                let canRetry = self.request != nil
+                self.fail("没听清音名，继续等待；也可以点击音名回答。")
+                if canRetry { self.retrySilence?() }
+            } else { self.deliver() }
         }
         deadline = item; DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
     private func deliver() { let value = text; stop(); message = "听到：\(value)"; answer?(value) }
     private func fail(_ value: String) { stop(); message = value }
     func stop() {
-        generation = UUID(); deadline?.cancel(); deadline = nil
+        generation = UUID(); deadline?.cancel(); deadline = nil; stableUtterance?.cancel(); stableUtterance = nil
         engine?.stop(); engine?.inputNode.removeTap(onBus: 0); engine = nil
         request?.endAudio(); request = nil; recognition?.cancel(); recognition = nil; active = false
         if let lease { self.lease = nil; if AudioSessionOwnership.shared.release(lease) { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } }
@@ -91,15 +111,27 @@ final class TrainingModel: ObservableObject {
     @Published var elapsed = -4.0
     @Published var attempt: RhythmAttempt?
     @Published var rhythmDone = false
+    @Published var rhythmDemo = false
+    @Published var tapCount = 0
+    @Published var tapFlash = false
+    @Published private(set) var quizProgress = ContinuousQuizProgress()
+    var answered: Int { quizProgress.completed }
+    var firstCorrect: Int { quizProgress.firstCorrect }
+    var quizDone: Bool { quizProgress.ended }
+    var question: Int { max(1, quizProgress.completed + (correct ? 0 : 1)) }
+    private enum AnswerMode { case manual, piano, speech }
+    private var answerMode: AnswerMode = .manual
+    private var quizClef: NoteClef = .treble
+    private var quizTask: DispatchWorkItem?
+    private var quizToken = UUID()
     @Published var note = 60
     @Published var lower = false
     @Published var correct = false
     @Published var revealed = false
-    @Published var question = 1
-    @Published var firstCorrect = 0
-    @Published var quizDone = false
     private var wrongThisQuestion = false
     private var gate = NoteGate()
+    private var waitForPianoRelease = false
+    private var pianoQuietSince: Double?
     private var timer: Timer?
     private let sound = CountInSound()
     private let demo = PianoDemonstrator()
@@ -115,7 +147,8 @@ final class TrainingModel: ObservableObject {
         if let data = try? JSONEncoder().encode(records) { UserDefaults.standard.set(data, forKey: "trainingRecords") }
     }
     func stop() {
-        running = false; timer?.invalidate(); timer = nil; sound.stop(); demo.stop()
+        quizToken = UUID(); quizTask?.cancel(); quizTask = nil; answerMode = .manual
+        running = false; rhythmDemo = false; timer?.invalidate(); timer = nil; sound.stop(); demo.stop()
         microphone.onReady = nil; microphone.onFrame = nil; microphone.onStop = nil
         microphone.stop(); speech.stop(); epoch = nil
     }
@@ -124,11 +157,20 @@ final class TrainingModel: ObservableObject {
         let events = lesson.beats.enumerated().map { i, beat in
             ScoreEvent(beat: beat, duration: lesson.id == "rest" ? 0.5 : (i + 1 < lesson.beats.count ? lesson.beats[i + 1] : lesson.length) - beat, right: [72], left: [])
         }
-        do { let file = try PianoPreviewAudio.file(score: PianoScore(id: "demo", title: "", detail: "", beatsPerBar: 4, events: events), hands: .right, bpm: bpm); try demo.play(file: file) }
+        do { let file = try PianoPreviewAudio.file(score: PianoScore(id: "demo", title: "", detail: "", beatsPerBar: 4, events: events), hands: .right, bpm: bpm); try demo.play(file: file)
+            rhythmDemo = true; elapsed = 0
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.elapsed = self.demo.playbackTime
+                if self.elapsed >= lesson.length * 60 / bpm || !self.demo.isPlaying {
+                    self.stop(); self.feedback = "示范结束啦，点击开始练习，再跟着亮点拍。"
+                }
+            }
+        }
         catch { feedback = error.localizedDescription }
     }
     func startRhythm(_ lesson: RhythmLesson, bpm: Double, piano: Bool) {
-        stop(); rhythmDone = false; attempt = RhythmAttempt(lesson: lesson, bpm: bpm); lastAttack = -.infinity
+        stop(); rhythmDone = false; attempt = RhythmAttempt(lesson: lesson, bpm: bpm); tapCount = 0; lastAttack = -.infinity
         feedback = piano ? "正在打开麦克风…" : "倒计时后，点击大圆鼓跟拍。"
         if piano {
             microphone.onReady = { [weak self] in self?.beginRhythm() }
@@ -159,44 +201,97 @@ final class TrainingModel: ObservableObject {
         }
     }
     func rhythmHit(at time: Double = ProcessInfo.processInfo.systemUptime) {
-        guard running, let epoch, time >= epoch else { return }
+        tapCount += 1; tapFlash.toggle()
+        guard running, let epoch else {
+            feedback = rhythmDemo ? "收到你的点击！示范播放中，不计分。" : "收到第 \(tapCount) 下！请先点开始练习，数四拍后再跟拍。"
+            return
+        }
+        guard time >= epoch else { feedback = "收到！现在是预备拍，倒计时结束后再拍。"; return }
         if let error = attempt?.hit(at: time - epoch), let attempt {
             feedback = abs(error) <= attempt.tolerance ? "真稳！🌸" : error < 0 ? "早了一点，等一等。" : "晚了一点，再跟紧一些。"
         } else { feedback = "这一下没有对到拍点，继续跟拍。" }
     }
-    func resetQuiz(_ clef: NoteClef) { stop(); question = 1; firstCorrect = 0; quizDone = false; nextNote(clef) }
+    func resetQuiz(_ clef: NoteClef) {
+        stop(); quizClef = clef; quizProgress.reset(); nextNote(clef)
+    }
     func nextNote(_ clef: NoteClef) {
         stop(); speech.clearMessage(); correct = false; revealed = false; wrongThisQuestion = false; gate.reset()
-        note = clef.pool.filter { $0 != note }.randomElement() ?? 60
+        let candidates = clef.pool.filter { $0 % 12 != note % 12 }
+        note = candidates.randomElement() ?? 60
         lower = clef == .bass || (clef == .mixed && note < 60)
-        feedback = "看清音符，弹出来或说出音名。"
+        feedback = "看清音符，弹出来或说出音名；答对会自动换题。"
     }
     func nextQuestion(_ clef: NoteClef) {
-        guard correct else { return }
-        if question >= 10 {
-            stop(); quizDone = true; feedback = "完成十道题！首次答对 \(firstCorrect) / 10。"
-            save(TrainingRecord(title: "识谱 · " + clef.rawValue, score: firstCorrect * 10, detail: feedback))
-        } else { question += 1; nextNote(clef) }
+        guard correct, !quizDone else { return }
+        nextNote(clef)
+    }
+    func endQuiz() {
+        guard !quizDone else { return }
+        stop(); quizProgress.end()
+        let score = quizProgress.score
+        feedback = "本轮完成 \(answered) 题，首次答对 \(firstCorrect) 题。"
+        save(TrainingRecord(title: "识谱 · " + quizClef.rawValue, score: score, detail: feedback))
+    }
+    private func continueQuiz(mode: AnswerMode, advance: Bool) {
+        let token = quizToken
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.quizToken == token, !self.quizDone else { return }
+            if advance { self.nextQuestion(self.quizClef) }
+            switch mode {
+            case .manual: break
+            case .piano: self.listenPiano(waitForRelease: advance)
+            case .speech: self.startSpeaking()
+            }
+        }
+        quizTask?.cancel(); quizTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + (advance ? 0.8 : 0.7), execute: task)
     }
     func reveal() { wrongThisQuestion = true; revealed = true; feedback = "这是 \(Music.solfege(note))（\(Music.name(note))）。再试一次吧。" }
     func submit(_ index: Int?, pitch: Int? = nil) {
         guard !correct, !quizDone else { return }
-        guard let index = index ?? (pitch == nil ? nil : 0) else { feedback = "请只说一个音名，例如“咪”或 Mi。"; return }
+        guard let index = index ?? (pitch == nil ? nil : 0) else {
+            feedback = "请只说一个音名，例如“咪”或 Mi。"
+            if answerMode == .speech { continueQuiz(mode: .speech, advance: false) }
+            return
+        }
         let matches = pitch.map { $0 == note } ?? (index == SpokenNote.index(for: note))
         if matches {
-            correct = true; if !wrongThisQuestion { firstCorrect += 1 }; stop(); feedback = "答对啦！🌸 点下一题继续。"
-        } else { wrongThisQuestion = true; feedback = "还差一点，看看音符在线上还是间里，再试一次。" }
+            let mode = answerMode
+            correct = true; quizProgress.record(firstAttemptCorrect: !wrongThisQuestion)
+            stop(); feedback = "答对啦！🌸 马上出下一题。"
+            continueQuiz(mode: mode, advance: true)
+        } else {
+            wrongThisQuestion = true; feedback = "还差一点，看看音符在线上还是间里，再试一次。"
+            if answerMode == .speech { continueQuiz(mode: .speech, advance: false) }
+        }
     }
-    func listenPiano() {
-        stop(); gate.reset(); feedback = "一次弹一个音，注意音区。"
+    func listenPiano(waitForRelease: Bool = false) {
+        stop(); answerMode = .piano; gate.reset(); waitForPianoRelease = waitForRelease; pianoQuietSince = nil; feedback = "一次弹一个音，注意音区；答对后继续弹下一题。"
         microphone.onFrame = { [weak self] frame in
             guard let self, !self.correct else { return }
+            if self.waitForPianoRelease {
+                if frame.rms < 0.008 {
+                    if self.pianoQuietSince == nil { self.pianoQuietSince = frame.time }
+                    if frame.time - (self.pianoQuietSince ?? frame.time) >= 0.08 { self.waitForPianoRelease = false; self.gate.reset() }
+                } else { self.pianoQuietSince = nil; self.feedback = "先松开上一个琴键，让余音变轻，再弹新音。" }
+                return
+            }
             if let pitch = self.gate.process(frame, reference: self.microphone.reference, threshold: 0.008) { self.submit(SpokenNote.index(for: pitch), pitch: pitch) }
         }
         microphone.start()
     }
     func speak() {
-        if speech.active { speech.finish(); return }
-        stop(); speech.answer = { [weak self] text in self?.submit(SpokenNote.parse(text)) }; speech.start()
+        if speech.active { stop(); feedback = "语音已暂停，点击说音名可继续。"; return }
+        startSpeaking()
+    }
+    private func startSpeaking() {
+        guard !quizDone, !correct else { return }
+        stop(); answerMode = .speech
+        speech.answer = { [weak self] text in self?.submit(SpokenNote.parse(text)) }
+        speech.retrySilence = { [weak self] in
+            guard let self, self.answerMode == .speech, !self.quizDone else { return }
+            self.continueQuiz(mode: .speech, advance: false)
+        }
+        speech.start()
     }
 }

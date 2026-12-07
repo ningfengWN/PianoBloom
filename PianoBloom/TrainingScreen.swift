@@ -44,7 +44,6 @@ private struct RhythmTrainingScreen: View {
     @State private var lessonID = RhythmLesson.all[0].id
     @State private var bpm = 60.0
     @State private var piano = false
-    @State private var touching = false
     private var lesson: RhythmLesson { RhythmLesson.all.first { $0.id == lessonID } ?? RhythmLesson.all[0] }
     init(model: TrainingModel) { self.model = model; self.microphone = model.microphone }
     var body: some View {
@@ -53,20 +52,24 @@ private struct RhythmTrainingScreen: View {
                 Picker("练习", selection: $lessonID) { ForEach(RhythmLesson.all) { Text($0.title).tag($0.id) } }.pickerStyle(.menu).disabled(model.running || microphone.requesting)
                 Picker("打拍方式", selection: $piano) { Text("点击打拍").tag(false); Text("弹琴打拍").tag(true) }.pickerStyle(.segmented).disabled(model.running || microphone.requesting)
                 HStack { Text("\(Int(bpm)) BPM").font(.headline); Slider(value: $bpm, in: 40...120, step: 1).accessibilityLabel("训练速度") }.disabled(model.running || microphone.requesting)
-                RhythmPatternView(lesson: lesson, attempt: model.attempt, showResult: model.rhythmDone, elapsed: model.elapsed, running: model.running, bpm: bpm)
+                RhythmPatternView(lesson: lesson, attempt: model.attempt, showResult: model.rhythmDone, elapsed: model.elapsed, running: model.running || model.rhythmDemo, bpm: bpm)
+                if model.rhythmDemo { Label("正在示范 · 跟着亮点看节奏", systemImage: "play.circle.fill").font(.headline).foregroundStyle(Bloom.pink) }
+                if (model.running || model.rhythmDemo) && model.elapsed >= 0 {
+                    let beat = model.elapsed * bpm / 60
+                    let due = lesson.beats.contains { abs($0 - beat) < 0.20 }
+                    Text(due ? "现在拍！ 👏" : "继续数拍…").font(.title.bold()).foregroundStyle(Bloom.pink)
+                }
                 Text(model.running && model.elapsed < 0 ? "预备 · \(max(1, Int(ceil(-model.elapsed / (60 / bpm)))))" : model.running ? "跟着亮起的拍点" : model.rhythmDone ? "小练习完成啦 🌷" : "先听示范，再来跟拍")
                     .font(.title2.bold()).foregroundStyle(Bloom.pink)
                 if !piano {
-                    Text("拍！").font(.system(size: 50, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                        .frame(width: 210, height: 210).background(Bloom.pink.gradient, in: Circle())
-                        .overlay(Circle().stroke(.white, lineWidth: 8).padding(10))
-                        .scaleEffect(touching ? 0.96 : 1)
-                        .contentShape(Circle())
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
-                            if !touching { touching = true; model.rhythmHit() }
-                        }.onEnded { _ in touching = false })
-                        .accessibilityElement().accessibilityLabel("打拍鼓面").accessibilityAddTraits(.isButton)
-                        .accessibilityAction { model.rhythmHit() }
+                    Button { model.rhythmHit() } label: {
+                        VStack(spacing: 8) {
+                            Text(model.rhythmDemo ? "看示范" : "拍！").font(.system(size: 46, weight: .bold, design: .rounded))
+                            Text("已收到 \(model.tapCount) 下").font(.caption.bold())
+                        }.foregroundStyle(.white).frame(width: 210, height: 210)
+                            .background(model.tapFlash ? Bloom.lilac.gradient : Bloom.pink.gradient, in: Circle())
+                            .overlay(Circle().stroke(.white, lineWidth: 8).padding(10))
+                    }.buttonStyle(.plain).accessibilityLabel("打拍鼓面，已收到\(model.tapCount)下")
                 } else {
                     Label("任意琴键都可以，只评起音节奏", systemImage: "pianokeys").font(.headline)
                     ProgressView(value: min(1, microphone.level * 16)).tint(Bloom.pink)
@@ -74,7 +77,7 @@ private struct RhythmTrainingScreen: View {
                 Text(model.feedback).font(.headline).foregroundStyle(Bloom.ink).frame(minHeight: 48).accessibilityAddTraits(.updatesFrequently)
                 MicrophoneStatus(microphone: microphone)
                 HStack(spacing: 20) {
-                    Button("听示范") { model.demoRhythm(lesson, bpm: bpm) }.buttonStyle(.bordered).disabled(model.running || microphone.requesting)
+                    Button(model.rhythmDemo ? "停止示范" : "听示范 ▶") { if model.rhythmDemo { model.stop() } else { model.demoRhythm(lesson, bpm: bpm) } }.buttonStyle(.bordered).disabled(model.running || microphone.requesting)
                     Button(model.running || microphone.requesting ? "停止" : "开始练习") {
                         if model.running || microphone.requesting { model.stop() } else { model.startRhythm(lesson, bpm: bpm, piano: piano) }
                     }.buttonStyle(.borderedProminent).controlSize(.large)
@@ -85,7 +88,7 @@ private struct RhythmTrainingScreen: View {
             .onAppear { model.stop(); model.attempt = nil; model.rhythmDone = false; model.feedback = "准备好了吗？" }
             .onChange(of: lessonID) { _ in model.stop(); model.attempt = nil; model.rhythmDone = false }
             .onChange(of: piano) { _ in model.stop(); model.attempt = nil; model.rhythmDone = false }
-            .onChange(of: bpm) { _ in if !model.running { model.attempt = nil; model.rhythmDone = false } }
+            .onChange(of: bpm) { _ in if !model.running { model.stop(); model.attempt = nil; model.rhythmDone = false } }
             .onChange(of: scenePhase) { if $0 == .background { model.stop() } }
             .onDisappear { model.stop() }
     }
@@ -128,7 +131,7 @@ private struct NoteTrainingScreen: View {
         ScrollView {
             VStack(spacing: 22) {
                 Picker("谱号", selection: $clef) { ForEach(NoteClef.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-                Text(model.quizDone ? "完成啦！🌸" : "第 \(model.question) / 10 题").font(.title2.bold()).foregroundStyle(Bloom.pink)
+                Text(model.quizDone ? "完成啦！🌸" : "第 \(model.question) 题 · 已完成 \(model.answered) 题").font(.title2.bold()).foregroundStyle(Bloom.pink)
                 if !model.quizDone {
                     NoteFlashCard(note: model.note, lower: model.lower, correct: model.correct)
                         .frame(height: 250).background(.white, in: RoundedRectangle(cornerRadius: 28))
@@ -138,7 +141,7 @@ private struct NoteTrainingScreen: View {
                         Button(microphone.listening || microphone.requesting ? "停止听琴" : "弹琴回答") {
                             if microphone.listening || microphone.requesting { model.stop() } else { model.listenPiano() }
                         }.buttonStyle(.borderedProminent).disabled(model.correct)
-                        Button(speech.active ? "说完了" : "说音名") { model.speak() }.buttonStyle(.bordered).disabled(model.correct)
+                        Button(speech.active ? "暂停说音名" : "说音名（连续）") { model.speak() }.buttonStyle(.bordered).disabled(model.correct)
                     }.controlSize(.large)
                     if speech.active || !speech.message.isEmpty { Text(speech.message).font(.caption).foregroundStyle(Bloom.lilac) }
                     MicrophoneStatus(microphone: microphone)
@@ -150,25 +153,26 @@ private struct NoteTrainingScreen: View {
                     Text(model.feedback).font(.headline).foregroundStyle(Bloom.ink).frame(minHeight: 44)
                     HStack(spacing: 24) {
                         Button("看答案") { model.reveal() }.disabled(model.correct)
-                        Button(model.question == 10 ? "完成练习" : "下一题") { model.nextQuestion(clef) }.buttonStyle(.borderedProminent).disabled(!model.correct)
+                        Button("结束练习") { model.endQuiz() }.buttonStyle(.borderedProminent)
                     }
                 } else {
                     Text(model.feedback).font(.title3)
-                    Button("再练十题") { model.resetQuiz(clef) }.buttonStyle(.borderedProminent)
+                    Button("再开始一轮") { model.resetQuiz(clef) }.buttonStyle(.borderedProminent)
                 }
-                Text("说音名使用本机语音识别，首次使用需允许麦克风和语音权限。不支持时可弹琴或点选；这里不评唱歌音准。").font(.caption).foregroundStyle(.secondary)
+                Text("说音名使用本机语音识别，首次使用需允许麦克风和语音权限。不支持时可弹琴或点选；答对后自动换题并继续聆听，点击结束练习才停止出题；这里不评唱歌音准。").font(.caption).foregroundStyle(.secondary)
             }.padding(24).frame(maxWidth: 850).frame(maxWidth: .infinity)
         }.background(Bloom.blush).navigationTitle("识谱训练").tint(Bloom.pink)
             .onAppear { model.resetQuiz(clef) }
             .onChange(of: clef) { value in model.resetQuiz(value) }
-            .onChange(of: scenePhase) { if $0 == .background { model.stop() } }
-            .onDisappear { model.stop() }
+            .onChange(of: scenePhase) { if $0 == .background { model.endQuiz() } }
+            .onDisappear { if !model.quizDone { model.endQuiz() } else { model.stop() } }
     }
 }
 private struct MicrophoneStatus: View {
     @ObservedObject var microphone: Microphone
     @Environment(\.openURL) private var openURL
     var body: some View {
+        Text(microphone.inputStatus).font(.caption).foregroundStyle(.secondary)
         if microphone.state == .denied {
             Button("打开设置，允许麦克风") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
         } else if case let .failed(message) = microphone.state { Text(message).font(.caption).foregroundStyle(.red) }

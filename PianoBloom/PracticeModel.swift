@@ -387,7 +387,7 @@ final class PracticeModel: ObservableObject {
     }
     func explore() {
         pause(); exploring = true
-        prepareMicrophone()
+        microphone.recognitionEngine = .basic // Input diagnostics must not depend on a remote Mac service.
         microphone.polyphonic = false; microphone.reference = reference
         microphone.start()
     }
