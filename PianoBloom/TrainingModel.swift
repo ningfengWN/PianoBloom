@@ -102,6 +102,65 @@ final class NoteSpeech: ObservableObject {
     }
 }
 
+private final class QuizAnswerFeedback: NSObject, AVSpeechSynthesizerDelegate {
+    private let speaker = AVSpeechSynthesizer()
+    private var player: AVAudioPlayer?
+    private var lease: UUID?
+    private var utterance: AVSpeechUtterance?
+    private var completion: (() -> Void)?
+    private var deadline: DispatchWorkItem?
+    override init() { super.init(); speaker.delegate = self }
+    private func activate() throws {
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try AVAudioSession.sharedInstance().setActive(true)
+        lease = AudioSessionOwnership.shared.claim()
+    }
+    func say(_ index: Int, completion: @escaping () -> Void) {
+        stop(); self.completion = completion
+        do {
+            try activate()
+            let value = AVSpeechUtterance(string: ["哆", "来", "咪", "发", "嗦", "拉", "西"][index])
+            value.voice = AVSpeechSynthesisVoice(language: "zh-CN"); value.rate = 0.40
+            utterance = value; speaker.speak(value)
+            let work = DispatchWorkItem { [weak self, weak value] in
+                guard let self, self.utterance === value else { return }; self.complete()
+            }
+            deadline = work; DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        } catch { complete() }
+    }
+    func wrong() {
+        stop()
+        do {
+            try activate()
+            let count = 3520, rate = 16000.0
+            var data = Data()
+            func word(_ v: UInt32, _ n: Int) { for i in 0..<n { data.append(UInt8((v >> (i * 8)) & 255)) } }
+            data.append(Data("RIFF".utf8)); word(UInt32(36 + count * 2), 4); data.append(Data("WAVEfmt ".utf8)); word(16,4); word(1,2); word(1,2); word(16000,4); word(32000,4); word(2,2); word(16,2); data.append(Data("data".utf8)); word(UInt32(count * 2),4)
+            for i in 0..<count {
+                let t = Double(i) / rate, local = t < 0.11 ? t : t - 0.11
+                let value = sin(2 * .pi * (t < 0.11 ? 330.0 : 220.0) * local) * min(1, local / 0.004) * exp(-local * 25) * 0.25
+                word(UInt32(UInt16(bitPattern: Int16(value * 30000))), 2)
+            }
+            let audio = try AVAudioPlayer(data: data); player = audio; audio.volume = 0.8
+            guard audio.prepareToPlay(), audio.play() else { throw PianoPreviewError.playback }
+            let work = DispatchWorkItem { [weak self] in self?.stop() }; deadline = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+        } catch { stop() }
+    }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { [weak self, weak utterance] in
+            guard let self, self.utterance === utterance else { return }; self.complete()
+        }
+    }
+    private func complete() { let callback = completion; stop(); callback?() }
+    func stop() {
+        deadline?.cancel(); deadline = nil; completion = nil; utterance = nil
+        if speaker.isSpeaking { speaker.stopSpeaking(at: .immediate) }
+        player?.stop(); player = nil
+        if let lease { self.lease = nil; if AudioSessionOwnership.shared.release(lease) { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } }
+    }
+}
+
 final class TrainingModel: ObservableObject {
     let microphone = Microphone()
     let speech = NoteSpeech()
@@ -115,6 +174,20 @@ final class TrainingModel: ObservableObject {
     @Published private(set) var rhythmCycle = 0
     @Published private(set) var endlessRhythm = false
     private var rhythmRounds: [Int: RhythmAttempt] = [:]
+    private var idleStop: RhythmIdleStop?
+    private var inputGate = RhythmInputGate()
+    private var awaitingRhythmStart = false
+    private var rhythmRecorder: RhythmAudioRecorder?
+    private var hasAcousticInput = false
+    private var queuedRhythmStart: (RhythmLesson, Double)?
+    private let quizSound = QuizAnswerFeedback()
+    @Published private(set) var latestRecording = LatestRhythmAudio.existing
+    @Published private(set) var savingRecording = false
+    @Published private(set) var recordingMessage = ""
+    @Published private(set) var playingRecording = false
+    private var recordedPlayer: AVAudioPlayer?
+    private var recordedPlaybackLease: UUID?
+    private var recordedPlaybackTimer: Timer?
     @Published var tapCount = 0
     @Published var tapFlash = false
     @Published private(set) var quizProgress = ContinuousQuizProgress()
@@ -151,9 +224,27 @@ final class TrainingModel: ObservableObject {
     }
     func stop() {
         quizToken = UUID(); quizTask?.cancel(); quizTask = nil; answerMode = .manual
-        running = false; rhythmDemo = false; timer?.invalidate(); timer = nil; sound.stop(); demo.stop()
-        microphone.onReady = nil; microphone.onFrame = nil; microphone.onClap = nil; microphone.onStop = nil
+        awaitingRhythmStart = false; idleStop = nil; queuedRhythmStart = nil; quizSound.stop()
+        running = false; rhythmDemo = false; timer?.invalidate(); timer = nil; sound.stop(); demo.stop(); stopRecordingPlayback()
+        microphone.onReady = nil; microphone.onFrame = nil; microphone.onClap = nil; microphone.onAudioSamples = nil; microphone.onStop = nil
         microphone.stop(); speech.stop(); epoch = nil
+        if let recorder = rhythmRecorder {
+            rhythmRecorder = nil; savingRecording = true
+            let keep = hasAcousticInput
+            recorder.finish(keep: keep) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.savingRecording = false
+                    switch result {
+                    case .success(let url):
+                        if let url { self.latestRecording = url; self.recordingMessage = "已保存最近一轮声音录音。" }
+                        else { self.recordingMessage = "本轮未保存新的声音，原录音仍保留。" }
+                    case .failure(let error): self.recordingMessage = "录音未能保存，原录音仍保留：" + error.localizedDescription
+                    }
+                    if let next = self.queuedRhythmStart { self.queuedRhythmStart = nil; self.startRhythm(next.0, bpm: next.1) }
+                }
+            }
+        }
     }
     func demoRhythm(_ lesson: RhythmLesson, bpm: Double) {
         stop(); rhythmDone = false; attempt = nil; rhythmCycle = 0; endlessRhythm = false; feedback = "先听一遍，再跟着练。"
@@ -173,33 +264,52 @@ final class TrainingModel: ObservableObject {
         }
         catch { feedback = error.localizedDescription }
     }
-    func startRhythm(_ lesson: RhythmLesson, bpm: Double, piano: Bool) {
-        stop(); rhythmDone = false; attempt = RhythmAttempt(lesson: lesson, bpm: bpm); tapCount = 0; lastAttack = -.infinity
-        endlessRhythm = piano; rhythmCycle = 0; rhythmRounds = [0: RhythmAttempt(lesson: lesson, bpm: bpm)]
-        feedback = piano ? "正在打开麦克风，准备弹琴打拍…" : "正在打开麦克风，准备拍手打拍…"
-        microphone.onReady = { [weak self] in self?.beginRhythm() }
-        if piano {
-            microphone.onFrame = { [weak self] frame in
-                guard let self, self.running, let epoch = self.epoch, frame.rms >= 0.008, let attack = frame.onsetTime, attack >= epoch, attack > self.lastAttack + 0.08 else { return }
-                self.lastAttack = attack; self.rhythmHit(at: attack)
-            }
-        } else {
-            microphone.onClap = { [weak self] attack in
-                guard let self, self.running, let epoch = self.epoch, attack >= epoch else { return }
-                self.rhythmHit(at: attack)
-            }
+    func startRhythm(_ lesson: RhythmLesson, bpm: Double) {
+        guard !savingRecording else { queuedRhythmStart = (lesson, bpm); feedback = "正在保存上一轮录音，保存后开始新节奏。"; return }
+        stop(); rhythmDone = false; attempt = RhythmAttempt(lesson: lesson, bpm: bpm); tapCount = 0
+        endlessRhythm = true; rhythmCycle = 0; rhythmRounds = [0: RhythmAttempt(lesson: lesson, bpm: bpm)]
+        inputGate = RhythmInputGate(); hasAcousticInput = false; awaitingRhythmStart = true; recordingMessage = ""
+        do { rhythmRecorder = try RhythmAudioRecorder() } catch { recordingMessage = "录音不可用：" + error.localizedDescription }
+        if let recorder = rhythmRecorder {
+            microphone.onAudioSamples = { samples, rate, time in recorder.append(samples, sampleRate: rate, startTime: time) }
+        }
+        feedback = "正在打开麦克风；拍手、点拍或弹琴都可以。"
+        microphone.onReady = { [weak self] in
+            guard let self else { return }
+            if self.awaitingRhythmStart { self.beginRhythm() }
+        }
+        microphone.onClap = { [weak self] attack in
+            guard let self, self.running, let epoch = self.epoch, attack >= epoch else { return }
+            self.hasAcousticInput = true
+            self.rhythmHit(at: attack)
         }
         microphone.onStop = { [weak self] in
-            guard let self, self.running else { return }
-            self.stop(); self.feedback = "麦克风已中断，请重新开始这一轮。"
+            guard let self else { return }
+            if self.running { self.feedback = "收音已停止，仍可继续点拍；要重新收音请结束后再开始。" }
+            else if self.awaitingRhythmStart {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.awaitingRhythmStart, !self.running else { return }
+                    self.beginRhythm(); self.feedback = "麦克风暂不可用，可以点拍；预备四拍后开始。"
+                }
+            }
         }
         microphone.start()
     }
+    func touchRhythm(_ lesson: RhythmLesson, bpm: Double) {
+        if !running {
+            if !microphone.requesting { startRhythm(lesson, bpm: bpm) }
+            return
+        }
+        guard let epoch, ProcessInfo.processInfo.systemUptime >= epoch else { feedback = "现在是预备倒数，结束后再打拍。"; return }
+        rhythmHit(at: ProcessInfo.processInfo.systemUptime)
+    }
     private func beginRhythm() {
-        guard let attempt else { return }
-        feedback = "先数四拍，预备结束后再拍手或弹琴。"
+        guard !running, let attempt else { return }
+        awaitingRhythmStart = false
+        feedback = "预备 4、3、2、1！之后拍手、点拍或弹琴都可以。"
         epoch = ProcessInfo.processInfo.systemUptime + 4 * attempt.secondsPerBeat
         elapsed = -4 * attempt.secondsPerBeat; running = true
+        if let epoch { idleStop = RhythmIdleStop(start: epoch); rhythmRecorder?.begin(at: epoch) }
         sound.play(beats: 4, secondsPerBeat: attempt.secondsPerBeat, remaining: 4 * attempt.secondsPerBeat)
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             guard let self, let epoch = self.epoch, let attempt = self.attempt else { return }
@@ -211,16 +321,19 @@ final class TrainingModel: ObservableObject {
                 self.rhythmCycle = cycle; self.attempt = self.rhythmRounds[cycle]
                 self.elapsed = total - Double(cycle) * period
             } else { self.elapsed = total }
-            if !self.endlessRhythm && total >= period + 0.2 { self.finishRhythm() }
+            if let idle = self.idleStop, idle.expired(at: ProcessInfo.processInfo.systemUptime - 0.15) {
+                let end = max(0, (idle.lastInput ?? epoch) - epoch) + (idle.lastInput == nil ? 0 : 0.001)
+                self.finishRhythm(at: end); self.feedback = "两秒没有收到新的打拍，已自动结束。 " + self.feedback
+            }
         }
         if let timer { RunLoop.main.add(timer, forMode: .common) }
     }
     func rhythmError(cycle: Int, index: Int) -> Double? {
         rhythmRounds[cycle]?.errors[index]
     }
-    func finishRhythm() {
+    func finishRhythm(at cutoff: Double? = nil) {
         guard running, let epoch, let attempt else { stop(); return }
-        let total = ProcessInfo.processInfo.systemUptime - epoch
+        let total = cutoff ?? (ProcessInfo.processInfo.systemUptime - epoch)
         guard total >= 0 else { stop(); rhythmDone = false; feedback = "已取消预备，准备好后再开始。"; return }
         let period = attempt.lesson.length * attempt.secondsPerBeat
         var totals = RhythmTotals()
@@ -229,7 +342,7 @@ final class TrainingModel: ObservableObject {
             for cycle in 0...finalCycle {
                 let round = rhythmRounds[cycle] ?? RhythmAttempt(lesson: attempt.lesson, bpm: attempt.bpm)
                 let partial = cycle == finalCycle ? total - Double(cycle) * period : nil
-                if cycle < finalCycle || (partial ?? 0) > 0.02 { totals.add(round, through: partial) }
+                if cycle < finalCycle || (partial ?? 0) > 0.02 || !round.errors.isEmpty || round.extras > 0 { totals.add(round, through: partial) }
             }
         } else { totals.add(self.attempt ?? attempt, through: min(total, period)) }
         stop(); rhythmDone = true
@@ -237,7 +350,8 @@ final class TrainingModel: ObservableObject {
         save(TrainingRecord(title: attempt.lesson.title + " · \(Int(attempt.bpm)) BPM", score: totals.score, detail: feedback))
     }
     private func rhythmHit(at time: Double) {
-        guard running, let epoch, time >= epoch, let current = attempt else { return }
+        guard running, let epoch, time >= epoch, let current = attempt, inputGate.accept(at: time) else { return }
+        idleStop?.record(at: time)
         tapCount += 1; tapFlash.toggle()
         let total = time - epoch
         let period = current.lesson.length * current.secondsPerBeat
@@ -249,6 +363,30 @@ final class TrainingModel: ObservableObject {
         if let error {
             feedback = abs(error) <= round.tolerance ? "真稳！跟上啦 🌸" : error < 0 ? "早了一点，等一等。" : "晚了一点，再跟紧一些。"
         } else { feedback = "这一下没有对到拍点，继续跟拍。" }
+    }
+    func playLatestRecording() {
+        guard !running, !rhythmDemo, !savingRecording, !microphone.requesting else { return }
+        if playingRecording { stopRecordingPlayback(); return }
+        guard let url = latestRecording else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default); try session.setActive(true)
+            recordedPlaybackLease = AudioSessionOwnership.shared.claim()
+            let player = try AVAudioPlayer(contentsOf: url)
+            guard player.prepareToPlay(), player.play() else { throw PianoPreviewError.playback }
+            recordedPlayer = player; playingRecording = true
+            recordedPlaybackTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                if self.recordedPlayer?.isPlaying != true { self.stopRecordingPlayback() }
+            }
+        } catch { stopRecordingPlayback(); recordingMessage = "录音无法播放：" + error.localizedDescription }
+    }
+    private func stopRecordingPlayback() {
+        recordedPlayer?.stop(); recordedPlayer = nil; recordedPlaybackTimer?.invalidate(); recordedPlaybackTimer = nil; playingRecording = false
+        if let lease = recordedPlaybackLease {
+            recordedPlaybackLease = nil
+            if AudioSessionOwnership.shared.release(lease) { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        }
     }
     func resetQuiz(_ clef: NoteClef) {
         stop(); quizClef = clef; quizProgress.reset(); nextNote(clef)
@@ -271,7 +409,7 @@ final class TrainingModel: ObservableObject {
         feedback = "本轮完成 \(answered) 题，首次答对 \(firstCorrect) 题。"
         save(TrainingRecord(title: "识谱 · " + quizClef.rawValue, score: score, detail: feedback))
     }
-    private func continueQuiz(mode: AnswerMode, advance: Bool) {
+    private func continueQuiz(mode: AnswerMode, advance: Bool, delay: Double? = nil) {
         let token = quizToken
         let task = DispatchWorkItem { [weak self] in
             guard let self, self.quizToken == token, !self.quizDone else { return }
@@ -283,7 +421,7 @@ final class TrainingModel: ObservableObject {
             }
         }
         quizTask?.cancel(); quizTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + (advance ? 0.8 : 0.7), execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (delay ?? (advance ? 0.8 : 0.7)), execute: task)
     }
     func reveal() { wrongThisQuestion = true; revealed = true; feedback = "这是 \(Music.solfege(note))（\(Music.name(note))）。再试一次吧。" }
     func submit(_ index: Int?, pitch: Int? = nil) {
@@ -298,9 +436,16 @@ final class TrainingModel: ObservableObject {
             let mode = answerMode
             correct = true; quizProgress.record(firstAttemptCorrect: !wrongThisQuestion)
             stop(); feedback = "答对啦！🌸 马上出下一题。"
-            continueQuiz(mode: mode, advance: true)
+            if mode == .manual {
+                let token = quizToken
+                quizSound.say(index) { [weak self] in
+                    guard let self, self.quizToken == token, !self.quizDone else { return }
+                    self.continueQuiz(mode: .manual, advance: true, delay: 0.15)
+                }
+            } else { continueQuiz(mode: mode, advance: true) }
         } else {
             wrongThisQuestion = true; feedback = "还差一点，看看音符在线上还是间里，再试一次。"
+            if answerMode == .manual { quizSound.wrong() }
             if answerMode == .speech { continueQuiz(mode: .speech, advance: false) }
         }
     }

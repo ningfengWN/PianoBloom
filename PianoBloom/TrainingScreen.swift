@@ -8,7 +8,7 @@ struct TrainingHome: View {
                 Text("小兔训练营").font(.largeTitle.bold()).foregroundStyle(Bloom.ink)
                 Text("每天一点点，让眼睛、耳朵和小手一起进步。").foregroundStyle(Bloom.lilac)
                 NavigationLink { RhythmTrainingScreen(model: model) } label: {
-                    trainingCard("节拍训练", detail: "拍手收音，也可以弹琴 · 六种基础节奏", icon: "hand.tap.fill")
+                    trainingCard("节拍训练", detail: "拍手 · 点拍 · 弹琴，三种同时接收", icon: "hand.tap.fill")
                 }
                 NavigationLink { NoteTrainingScreen(model: model) } label: {
                     trainingCard("识谱训练", detail: "看五线谱 · 弹出来或说出 Do Re Mi", icon: "music.note.list")
@@ -43,84 +43,113 @@ private struct RhythmTrainingScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var lessonID = RhythmLesson.all[0].id
     @State private var bpm = 60.0
-    @State private var piano = false
     private var lesson: RhythmLesson { RhythmLesson.all.first { $0.id == lessonID } ?? RhythmLesson.all[0] }
     init(model: TrainingModel) { self.model = model; self.microphone = model.microphone }
     var body: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                Text("点选一种节奏").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], spacing: 12) {
+        GeometryReader { geometry in
+            let compact = geometry.size.height < 900
+            let tiny = geometry.size.height < 400
+            let railWidth: CGFloat = tiny ? 110 : compact ? 140 : 170
+            let staffHeight = min(CGFloat(250), max(70, geometry.size.height - (tiny ? 230 : compact ? 430 : 650)))
+            VStack(spacing: tiny ? 4 : compact ? 8 : 14) {
+                HStack(spacing: tiny ? 4 : compact ? 5 : 10) {
                     ForEach(RhythmLesson.all) { option in
                         Button { selectLesson(option) } label: {
-                            VStack(spacing: 10) {
-                                Text(symbol(for: option)).font(.system(size: 30)).frame(width: 66, height: 66)
-                                    .background(lessonID == option.id ? Bloom.pink.opacity(0.16) : Bloom.blush, in: Circle())
-                                Text(option.title).font(.subheadline.bold()).multilineTextAlignment(.center)
-                                if lessonID == option.id { Label("已选中", systemImage: "checkmark.circle.fill").font(.caption.bold()) }
+                            VStack(spacing: 4) {
+                                Text(symbol(for: option)).font(.system(size: tiny ? 16 : compact ? 22 : 29))
+                                    .frame(width: tiny ? 22 : compact ? 30 : 40, height: tiny ? 22 : compact ? 30 : 40)
+                                    .background(lessonID == option.id ? Bloom.pink.opacity(0.15) : Bloom.blush, in: Circle())
+                                Text(shortName(option)).font(.system(size: tiny ? 10 : compact ? 11 : 14, weight: .bold))
                             }.foregroundStyle(lessonID == option.id ? Bloom.pink : Bloom.ink)
-                                .frame(maxWidth: .infinity).frame(minHeight: 138).padding(10)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 22))
-                                .overlay(RoundedRectangle(cornerRadius: 22).stroke(lessonID == option.id ? Bloom.pink : .clear, lineWidth: 2))
-                        }.buttonStyle(.plain).accessibilityAddTraits(lessonID == option.id ? [.isSelected] : [])
+                                .frame(maxWidth: .infinity).padding(.vertical, compact ? 5 : 9)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(lessonID == option.id ? Bloom.pink : .clear, lineWidth: 2))
+                        }.buttonStyle(.plain).disabled(model.savingRecording)
+                            .accessibilityLabel(option.title).accessibilityAddTraits(lessonID == option.id ? [.isSelected] : [])
                     }
                 }
-                Picker("打拍方式", selection: $piano) { Text("拍手打拍").tag(false); Text("弹琴打拍").tag(true) }.pickerStyle(.segmented).disabled(model.running || microphone.requesting)
-                HStack { Text("\(Int(bpm)) BPM").font(.headline); Slider(value: $bpm, in: 40...120, step: 1).accessibilityLabel("训练速度") }.disabled(model.running || microphone.requesting)
-                RhythmFlowStaff(lesson: lesson, attempt: model.attempt, showResult: model.rhythmDone, elapsed: model.elapsed, running: model.running || model.rhythmDemo, bpm: bpm, continuous: model.endlessRhythm && model.running, cycle: model.rhythmCycle, errorAt: { cycle, index in model.rhythmError(cycle: cycle, index: index) })
-                if model.running && model.endlessRhythm { Text("第 \(model.rhythmCycle + 1) 轮 · 可以一直弹，点结束练习停止").font(.headline).foregroundStyle(Bloom.lilac) }
-                if model.rhythmDemo { Label("正在示范 · 跟着亮点看节奏", systemImage: "play.circle.fill").font(.headline).foregroundStyle(Bloom.pink) }
-                if (model.running || model.rhythmDemo) && model.elapsed >= 0 {
-                    let beat = model.elapsed * bpm / 60
-                    let due = lesson.beats.contains { abs($0 - beat) < 0.20 }
-                    Text(due ? "现在拍！ 👏" : "继续数拍…").font(.title.bold()).foregroundStyle(Bloom.pink)
+                HStack(alignment: .top, spacing: compact ? 8 : 16) {
+                    VStack(spacing: compact ? 6 : 12) {
+                        HStack(spacing: 8) {
+                            Text("\(Int(bpm)) BPM").font(.system(size: compact ? 12 : 17, weight: .bold)).foregroundStyle(Bloom.pink)
+                            Slider(value: $bpm, in: 40...120, step: 1).accessibilityLabel("训练速度")
+                                .disabled(model.running || microphone.requesting || model.savingRecording)
+                        }
+                        RhythmFlowStaff(lesson: lesson, attempt: model.attempt, showResult: model.rhythmDone, elapsed: model.elapsed, running: model.running || model.rhythmDemo, bpm: bpm, continuous: model.endlessRhythm && model.running, cycle: model.rhythmCycle, errorAt: { cycle, index in model.rhythmError(cycle: cycle, index: index) }, staffHeight: staffHeight, compact: compact)
+                        Text(model.feedback).font(.system(size: compact ? 12 : 16, weight: .semibold)).foregroundStyle(Bloom.ink)
+                            .frame(maxWidth: .infinity, minHeight: compact ? 28 : 42, alignment: .leading).lineLimit(2).minimumScaleFactor(0.8)
+                        HStack(spacing: 10) {
+                            Label("最近一轮声音录音", systemImage: "waveform").font(.system(size: compact ? 10 : 13))
+                            Spacer(minLength: 0)
+                            if model.savingRecording { ProgressView().controlSize(.small) }
+                            Button(model.playingRecording ? "停止试听" : "试听录音") { model.playLatestRecording() }
+                                .buttonStyle(.bordered).font(.system(size: compact ? 11 : 14, weight: .semibold))
+                                .disabled(model.latestRecording == nil || model.running || model.rhythmDemo || model.savingRecording || microphone.requesting)
+                        }
+                        if !model.recordingMessage.isEmpty { Text(model.recordingMessage).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading) }
+                    }.frame(maxWidth: .infinity)
+                    VStack(spacing: tiny ? 4 : compact ? 7 : 13) {
+                        Text(model.running && model.elapsed < 0 ? "预备 \(max(1, Int(ceil(-model.elapsed / (60 / bpm)))))" : model.running ? "第 \(model.rhythmCycle + 1) 轮" : model.rhythmDemo ? "正在示范" : "三种都能打拍")
+                            .font(.system(size: compact ? 12 : 16, weight: .bold)).foregroundStyle(Bloom.pink)
+                        Button { model.touchRhythm(lesson, bpm: bpm) } label: {
+                            VStack(spacing: 3) {
+                                Text(model.running ? "拍" : "开始").font(.system(size: tiny ? 22 : compact ? 29 : 42, weight: .bold, design: .rounded))
+                                Text("点拍 · \(model.tapCount) 下").font(.system(size: compact ? 10 : 13, weight: .bold))
+                            }.foregroundStyle(.white).frame(width: tiny ? 64 : compact ? 110 : 132, height: tiny ? 64 : compact ? 110 : 132)
+                                .background(model.tapFlash ? Bloom.lilac : Bloom.pink, in: Circle())
+                        }.buttonStyle(RhythmTouchDownStyle()).disabled(model.savingRecording)
+                            .accessibilityLabel("点拍，按下即可打拍，已收到\(model.tapCount)下")
+                        Button(model.running ? "结束练习" : microphone.requesting ? "取消" : "开始练习") {
+                            if model.running { model.finishRhythm() } else if microphone.requesting { model.stop() } else { model.startRhythm(lesson, bpm: bpm) }
+                        }.buttonStyle(.borderedProminent).controlSize(tiny ? .small : .regular).frame(maxWidth: .infinity).disabled(model.savingRecording)
+                        Button(model.rhythmDemo ? "停止示范" : "听示范 ▶") {
+                            if model.rhythmDemo { model.stop() } else { model.demoRhythm(lesson, bpm: bpm) }
+                        }.buttonStyle(.bordered).controlSize(tiny ? .small : .regular).disabled(model.running || microphone.requesting || model.savingRecording)
+                        ProgressView(value: min(1, microphone.level * 16)).tint(Bloom.pink).accessibilityLabel("麦克风输入强度")
+                        Text("拍手 · 点拍 · 弹琴").font(.system(size: compact ? 10 : 12, weight: .medium)).foregroundStyle(Bloom.lilac)
+                        MicrophoneStatus(microphone: microphone).font(.system(size: compact ? 10 : 12)).lineLimit(3)
+                    }.frame(width: railWidth)
                 }
-                Text(model.running && model.elapsed < 0 ? "预备 · \(max(1, Int(ceil(-model.elapsed / (60 / bpm)))))" : model.running ? "跟着亮起的拍点" : model.rhythmDone ? "小练习完成啦 🌷" : "先听示范，再来跟拍")
-                    .font(.title2.bold()).foregroundStyle(Bloom.pink)
-                VStack(spacing: 12) {
-                    Text(piano ? "🎹" : "👏").font(.system(size: 66))
-                    Text(model.rhythmDemo ? "看示范" : piano ? "弹琴打拍" : "请拍手").font(.title2.bold())
-                    Text("已收到 \(model.tapCount) 下").font(.headline)
-                }.foregroundStyle(Bloom.pink).frame(width: 210, height: 210)
-                    .background(model.tapFlash ? Bloom.pink.opacity(0.16) : .white, in: Circle())
-                    .accessibilityElement(children: .combine)
-                Label(piano ? "任意琴键都可以，只评起音节奏" : "对着 iPad 拍手，听到清晰的掌声后计拍", systemImage: piano ? "pianokeys" : "hands.clap.fill").font(.headline)
-                ProgressView(value: min(1, microphone.level * 16)).tint(Bloom.pink).accessibilityLabel("麦克风声音强度")
-                Text(model.feedback).font(.headline).foregroundStyle(Bloom.ink).frame(minHeight: 48).accessibilityAddTraits(.updatesFrequently)
-                MicrophoneStatus(microphone: microphone)
-                HStack(spacing: 20) {
-                    Button(model.rhythmDemo ? "停止示范" : "听示范 ▶") { if model.rhythmDemo { model.stop() } else { model.demoRhythm(lesson, bpm: bpm) } }.buttonStyle(.bordered).disabled(model.running || microphone.requesting)
-                    Button(model.running ? "结束练习" : microphone.requesting ? "取消" : "开始练习") {
-                        if model.running { model.finishRhythm() } else if microphone.requesting { model.stop() } else { model.startRhythm(lesson, bpm: bpm, piano: piano) }
-                    }.buttonStyle(.borderedProminent).controlSize(.large)
-                }
-                Text("每轮先数四拍。音符移动到粉色指示线时弹奏；休止符表示不拍，长音按时值继续数拍。拍手和弹琴都通过麦克风收音；正式开始后只保留视觉拍点，减少提示声被误识；请在安静环境练习，会汇总漏拍、多拍及早晚。弹琴模式连续循环，直到点结束练习；拍点上的颜色和文字会提示是否跟上。").font(.caption).foregroundStyle(.secondary)
-            }.padding(24).frame(maxWidth: 850).frame(maxWidth: .infinity)
-        }.background(Bloom.blush).navigationTitle("节拍训练").tint(Bloom.pink)
-            .onAppear { model.stop(); model.attempt = nil; model.rhythmDone = false; model.feedback = "准备好了吗？" }
-            .onChange(of: piano) { _ in model.stop(); model.attempt = nil; model.rhythmDone = false }
+                Text("4→3→2→1 预备 · 收到任一种就计拍 · 停拍约2秒自动结束").font(.system(size: compact ? 10 : 13)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }.padding(tiny ? 6 : compact ? 10 : 20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }.background(Bloom.blush).navigationTitle("节拍训练").navigationBarTitleDisplayMode(.inline).tint(Bloom.pink)
+            .onAppear { model.stop(); model.attempt = nil; model.rhythmDone = false; model.feedback = "拍手、点拍、弹琴都可以。准备好后开始。" }
             .onChange(of: bpm) { _ in if !model.running { model.stop(); model.attempt = nil; model.rhythmDone = false } }
             .onChange(of: scenePhase) { if $0 == .background { if model.running { model.finishRhythm() } else { model.stop() } } }
             .onDisappear { if model.running { model.finishRhythm() } else { model.stop() } }
     }
     private func symbol(for lesson: RhythmLesson) -> String {
-        switch lesson.id {
-        case "quarter": return "🐰"
-        case "half": return "🐘"
-        case "eighth": return "🐎"
-        case "rest": return "🤫"
-        case "mixed": return "🍬"
-        default: return "⛵️"
-        }
+        switch lesson.id { case "quarter": return "🐰"; case "half": return "🐘"; case "eighth": return "🐎"; case "rest": return "🤫"; case "mixed": return "🍬"; default: return "⛵️" }
+    }
+    private func shortName(_ lesson: RhythmLesson) -> String {
+        switch lesson.id { case "quarter": return "四分"; case "half": return "二分"; case "eighth": return "八分"; case "rest": return "休止"; case "mixed": return "混合"; default: return "附点" }
     }
     private func selectLesson(_ next: RhythmLesson) {
-        guard next.id != lessonID else { return }
+        guard next.id != lessonID, !model.savingRecording else { return }
         let resume = model.running || microphone.requesting, wasDemo = model.rhythmDemo
         if model.running { model.finishRhythm() } else { model.stop() }
         lessonID = next.id; model.attempt = nil; model.rhythmDone = false
-        if resume { model.startRhythm(next, bpm: bpm, piano: piano) }
+        if resume { model.startRhythm(next, bpm: bpm) }
         else if wasDemo { model.demoRhythm(next, bpm: bpm) }
         else { model.feedback = "已选择" + next.title }
+    }
+}
+private struct RhythmTouchDownStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { RhythmPressSurface(configuration: configuration) }
+}
+private struct RhythmPressSurface: View {
+    let configuration: PrimitiveButtonStyleConfiguration
+    @State private var pressed = false
+    @Environment(\.scenePhase) private var scenePhase
+    var body: some View {
+        configuration.label.scaleEffect(pressed ? 0.96 : 1).contentShape(Circle())
+            .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+                if !pressed { pressed = true; configuration.trigger() }
+            }.onEnded { _ in pressed = false })
+            .accessibilityAddTraits(.isButton).accessibilityAction { configuration.trigger() }
+            .onChange(of: scenePhase) { if $0 != .active { pressed = false } }
+            .onDisappear { pressed = false }
     }
 }
 private struct RhythmFlowStaff: View {
@@ -133,13 +162,18 @@ private struct RhythmFlowStaff: View {
     let continuous: Bool
     let cycle: Int
     let errorAt: (Int, Int) -> Double?
+    var staffHeight: CGFloat = 185
+    var compact = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("节奏五线谱 · 音符到粉线时弹奏或拍手").font(.caption.bold()).foregroundStyle(Bloom.lilac)
+            if !compact { Text("节奏五线谱 · 音符到粉线时打拍").font(.caption.bold()).foregroundStyle(Bloom.lilac) }
             Canvas { context, size in
+                let scale = min(CGFloat(1.4), max(0.45, size.height / 185))
+                context.scaleBy(x: scale, y: scale)
+                let width = size.width / scale
                 let middle: CGFloat = 88, gap: CGFloat = 16
-                let cursor = max(CGFloat(130), size.width * 0.28)
-                let beatWidth = max(CGFloat(52), (size.width - cursor - 25) / 3.5)
+                let cursor = max(CGFloat(130), width * 0.28)
+                let beatWidth = max(CGFloat(52), (width - cursor - 25) / 3.5)
                 let localBeat = (running || showResult) ? max(0, elapsed * bpm / 60) : 0
                 let position = (continuous ? Double(cycle) * lesson.length : 0) + localBeat
                 func x(_ beat: Double) -> CGFloat { cursor + CGFloat(beat - position) * beatWidth }
@@ -147,14 +181,14 @@ private struct RhythmFlowStaff: View {
                     context.draw(Text(value).font(.system(size: size, weight: .bold)).foregroundColor(color), at: CGPoint(x: x, y: y))
                 }
                 for line in -2...2 {
-                    var path = Path(); path.move(to: CGPoint(x: 18, y: middle + CGFloat(line) * gap)); path.addLine(to: CGPoint(x: size.width - 10, y: middle + CGFloat(line) * gap))
+                    var path = Path(); path.move(to: CGPoint(x: 18, y: middle + CGFloat(line) * gap)); path.addLine(to: CGPoint(x: width - 10, y: middle + CGFloat(line) * gap))
                     context.stroke(path, with: .color(Bloom.ink.opacity(0.85)), lineWidth: 1.7)
                 }
                 let firstBar = max(0, Int(floor((position - 3) / 4)))
                 let lastBar = max(firstBar, Int(ceil((position + 5) / 4)))
                 for bar in firstBar...lastBar {
                     let px = x(Double(bar * 4)) - 15
-                    if px >= 82 && px < size.width {
+                    if px >= 82 && px < width {
                         var path = Path(); path.move(to: CGPoint(x: px, y: middle - 2 * gap)); path.addLine(to: CGPoint(x: px, y: middle + 2 * gap))
                         context.stroke(path, with: .color(Bloom.ink.opacity(0.4)), lineWidth: 1.2)
                         text("\(bar + 1)", x: px, y: 25, color: Bloom.lilac, size: 10)
@@ -166,7 +200,7 @@ private struct RhythmFlowStaff: View {
                     for symbol in lesson.notation {
                         let beat = Double(round) * lesson.length + symbol.beat
                         let px = x(beat)
-                        guard px >= 90 && px < size.width - 8 else { continue }
+                        guard px >= 90 && px < width - 8 else { continue }
                         let error = symbol.attackIndex.flatMap { continuous ? errorAt(round, $0) : attempt?.errors[$0] }
                         let missed = !symbol.isRest && error == nil && (running || showResult) && position > beat + 0.25 * bpm / 60
                         let color: Color = error.map { abs($0) <= (attempt?.tolerance ?? 0.14) ? .green : .orange } ?? (missed ? .gray : Bloom.ink)
@@ -204,9 +238,9 @@ private struct RhythmFlowStaff: View {
                 var guide = Path(); guide.move(to: CGPoint(x: cursor, y: 35)); guide.addLine(to: CGPoint(x: cursor, y: 137))
                 context.stroke(guide, with: .color(Bloom.pink), lineWidth: 2.5)
                 text("在这里", x: cursor, y: 15, color: Bloom.pink)
-            }.frame(height: 185).clipped()
-            Text("绿色：跟上　橙色：偏早/偏晚　灰色：漏拍").font(.caption).foregroundStyle(.secondary)
-        }.padding(14).background(.white, in: RoundedRectangle(cornerRadius: 22))
+            }.frame(height: staffHeight).clipped()
+            if !compact { Text("绿色：跟上　橙色：偏早/偏晚　灰色：漏拍").font(.caption).foregroundStyle(.secondary) }
+        }.padding(compact ? 8 : 14).background(.white, in: RoundedRectangle(cornerRadius: 22))
             .accessibilityLabel("流动的节奏五线谱，音符到粉色指示线时弹奏，已演奏音符显示跟拍结果")
     }
 }

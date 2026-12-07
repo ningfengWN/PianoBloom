@@ -80,7 +80,7 @@ struct ContinuousQuizProgress {
     mutating func reset() { self = ContinuousQuizProgress() }
 }
 
-/// Transient detector for microphone claps; independent of musical pitch and score targets.
+/// Transient detector for claps and percussive piano attacks; independent of musical pitch and score targets.
 struct ClapOnsetDetector {
     private var floor = 0.001
     private var previousLevel = 0.0
@@ -95,7 +95,7 @@ struct ClapOnsetDetector {
         if level < max(0.003, floor * 2) { floor = max(0.0003, floor * 0.95 + level * 0.05) }
         let threshold = max(0.006, floor * 4)
         if level < threshold * 0.65 { armed = true }
-        guard armed, level >= threshold, level >= max(previousLevel * 2.2, floor * 4) else { return nil }
+        guard armed, level >= threshold, level >= max(previousLevel * 1.7, floor * 4) else { return nil }
         let peak = samples.indices.max(by: { abs(samples[$0]) < abs(samples[$1]) }) ?? 0
         let onset = startTime + Double(peak) / sampleRate
         guard onset - lastOnset >= 0.14 else { return nil }
@@ -150,5 +150,24 @@ extension RhythmLesson {
             }
         }
         return symbols
+    }
+}
+
+struct RhythmIdleStop {
+    let start: Double
+    private(set) var lastInput: Double?
+    init(start: Double) { self.start = start }
+    mutating func record(at time: Double) {
+        guard time >= start else { return }
+        lastInput = max(lastInput ?? start, time)
+    }
+    func expired(at time: Double) -> Bool { time >= start && time - (lastInput ?? start) >= 2 }
+}
+struct RhythmInputGate {
+    private var lastAccepted = -Double.infinity
+    init() {}
+    mutating func accept(at time: Double) -> Bool {
+        guard time.isFinite, time - lastAccepted >= 0.12 else { return false }
+        lastAccepted = time; return true
     }
 }

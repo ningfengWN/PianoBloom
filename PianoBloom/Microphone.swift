@@ -15,6 +15,7 @@ final class Microphone: ObservableObject {
     var onReady: (() -> Void)?
     var onFrame: ((PitchFrame) -> Void)?
     var onClap: ((Double) -> Void)?
+    var onAudioSamples: (([Float], Double, Double) -> Void)?
     var onModelEvents: (([ModelOnset]) -> Void)?
     var recognitionEngine: RecognitionEngine = .basic
     var modelAddress = ""
@@ -89,6 +90,7 @@ final class Microphone: ObservableObject {
             var meterCounter = 0
             var clapDetector = ClapOnsetDetector()
             let clapHandler = onClap
+            let audioHandler = onAudioSamples
             input.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, audioTime in
                 guard let self, let channel = buffer.floatChannelData?[0] else { return }
                 meterCounter += 1
@@ -104,6 +106,7 @@ final class Microphone: ObservableObject {
                 }
                 let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
                 let endTime = (audioTime.isHostTimeValid ? AVAudioTime.seconds(forHostTime: audioTime.hostTime) : ProcessInfo.processInfo.systemUptime) + Double(buffer.frameLength) / format.sampleRate
+                audioHandler?(samples, format.sampleRate, endTime - Double(buffer.frameLength) / format.sampleRate)
                 if let clapHandler, let onset = clapDetector.process(samples, sampleRate: format.sampleRate, startTime: endTime - Double(buffer.frameLength) / format.sampleRate) {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation == token, self.listening else { return }
