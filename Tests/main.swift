@@ -557,11 +557,12 @@ study = NoteStudyProgress()
 for _ in 0..<12 {
     study.record(difficult, firstAttempt: true); study.finishQuestion()
 }
-check(!study.advanceIfReady(), "guessing one familiar note cannot promote the whole pool")
+check(!study.ready, "guessing one familiar note cannot promote the whole pool")
 for _ in 0..<4 {
     for note in study.stage.pool { study.record(note, firstAttempt: true); study.finishQuestion() }
 }
-check(study.ready && study.advanceIfReady() && study.stage == .trebleFive, "stable first-attempt accuracy across every position unlocks the next set")
+check(study.ready && study.stage == .trebleThree, "mastery never changes the selected difficulty automatically")
+study.select(.trebleFive)
 check(study.recent.isEmpty && !study.ready, "each new stage needs its own evidence")
 study.markMistake(study.stage.pool[0])
 let restoredStudy = try! JSONDecoder().decode(NoteStudyProgress.self, from: JSONEncoder().encode(study))
@@ -570,7 +571,7 @@ var assisted = NoteStudyProgress()
 for _ in 0..<20 {
     for note in assisted.stage.pool { assisted.markMistake(note); assisted.record(note, firstAttempt: false); assisted.finishQuestion() }
 }
-check(assisted.mastered == 0 && !assisted.advanceIfReady(), "corrections and revealed answers do not count as first-attempt mastery")
+check(assisted.mastered == 0 && !assisted.ready, "corrections and revealed answers do not count as first-attempt mastery")
 assisted.select(.phraseThree)
 check(assisted.stage == .phraseThree, "stages remain manually selectable")
 
@@ -680,4 +681,14 @@ var slowAccurate = NoteReadingMetrics()
 for _ in 0..<6 { slowAccurate.firstAttempt(correct: true); slowAccurate.complete(seconds: 10) }
 check(slowAccurate.award.contains("细心") && slowAccurate.accuracy == 100, "accurate careful readers receive positive feedback without a speed penalty")
 
+check(NoteStudyStage.trebleTwoOctaves.pool.map(\.midi) == [60,62,64,65,67,69,71,72,74,76,77,79,81,83,84], "treble two-octave pool covers C4 through C6 including the upper tonic")
+check(NoteStudyStage.bassTwoOctaves.pool.count == 15 && NoteStudyStage.bassTwoOctaves.pool.first?.midi == 36 && NoteStudyStage.bassTwoOctaves.pool.last?.midi == 60, "bass two-octave pool covers C2 through C4")
+check(NoteStudyStage.mixedTwoOctaves.pool.count == 30, "mixed two-octave questions preserve clef identity for shared middle C")
+var fixedStudy = NoteStudyProgress(); fixedStudy.select(.trebleTwoOctaves)
+for i in 0..<300 {
+    let q = fixedStudy.question(previous: nil, choice: i)
+    fixedStudy.record(q.notes[0], firstAttempt: true); fixedStudy.finishQuestion()
+}
+check(fixedStudy.stage == .trebleTwoOctaves, "long successful practice retains the manually selected difficulty")
+check(NoteStudyStage(rawValue: 8) == .phraseThree, "existing saved stage identifiers remain compatible")
 print("PASS: \(checks) production core checks")

@@ -434,8 +434,7 @@ final class TrainingModel: ObservableObject {
             readingClock.begin(at: ProcessInfo.processInfo.systemUptime)
             feedback = "继续读右边的下一个音。"
         } else {
-            let advanced = study.advanceIfReady(); saveStudy(); newStudyQuestion()
-            if advanced { feedback = "这组音已经很熟悉啦！试试" + study.stage.title + "。" }
+            saveStudy(); newStudyQuestion()
         }
     }
     func endQuiz() {

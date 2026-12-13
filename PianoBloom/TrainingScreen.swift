@@ -268,7 +268,7 @@ private struct NoteTrainingScreen: View {
                 }
                 VStack(spacing: 6) {
                     ProgressView(value: Double(model.study.mastered), total: Double(model.study.stage.pool.count)).tint(Bloom.pink)
-                    Text("熟悉的位置 \(model.study.mastered)/\(model.study.stage.pool.count) · 熟练后自动进阶，也可自行选阶段")
+                    Text("熟悉的位置 \(model.study.mastered)/\(model.study.stage.pool.count) · 难度固定，点击顶部手动换阶段")
                         .font(.caption).foregroundStyle(Bloom.lilac)
                 }
                 VStack(spacing: 8) {

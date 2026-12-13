@@ -196,13 +196,21 @@ struct RhythmInputGate {
 // Learning stages are an app practice rule, not a diagnostic measure of reading ability.
 enum NoteStudyStage: Int, CaseIterable, Codable, Identifiable {
     case trebleThree, trebleFive, trebleSeven, bassThree, bassFive, bassSeven, mixed, phraseTwo, phraseThree
+    case trebleTwoOctaves, bassTwoOctaves, mixedTwoOctaves
     var id: Int { rawValue }
     var title: String {
-        ["高音 · 3个音", "高音 · 5个音", "高音 · 7个音", "低音 · 3个音", "低音 · 5个音", "低音 · 7个音", "高低音混合", "两个音乐句", "三个音乐句"][rawValue]
+        ["高音 · 3个音", "高音 · 5个音", "高音 · 7个音", "低音 · 3个音", "低音 · 5个音", "低音 · 7个音", "高低音混合", "两个音乐句", "三个音乐句", "高音 · 两个八度", "低音 · 两个八度", "混合 · 两个八度"][rawValue]
     }
     var phraseLength: Int { self == .phraseThree ? 3 : self == .phraseTwo ? 2 : 1 }
     var pool: [StudyNote] {
         let naturals = [0,2,4,5,7,9,11]
+        if rawValue >= NoteStudyStage.trebleTwoOctaves.rawValue {
+            let high = (60...84).filter { naturals.contains($0 % 12) }.map { StudyNote(midi: $0, bass: false) }
+            let low = (36...60).filter { naturals.contains($0 % 12) }.map { StudyNote(midi: $0, bass: true) }
+            if self == .trebleTwoOctaves { return high }
+            if self == .bassTwoOctaves { return low }
+            return high + low
+        }
         let count = [3,5,7,3,5,7,7,7,7][rawValue]
         let high = naturals.prefix(count).map { StudyNote(midi: 60 + $0, bass: false) }
         let low = naturals.prefix(count).map { StudyNote(midi: 48 + $0, bass: true) }
@@ -263,12 +271,6 @@ struct NoteStudyProgress: Codable {
         recent.append(firstAttempt); recent = Array(recent.suffix(12))
     }
     mutating func finishQuestion() { completed += 1 }
-    mutating func advanceIfReady() -> Bool {
-        guard ready, let next = NoteStudyStage(rawValue: stage.rawValue + 1) else { return false }
-        strongestStage = max(strongestStage, next.rawValue)
-        stage = next; recent = []
-        return true
-    }
     func question(previous: StudyNote?, choice: Int = Int.random(in: 0..<10000)) -> StudyQuestion {
         let pool = stage.pool
         let due = pool.filter { (skills[key($0)]?.due ?? Int.max) <= completed }
